@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest an improvement or new capability for AGY Toolkit
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What problem would this solve?
+      description: Briefly describe the workflow or feature you would like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Proposed behavior
+      description: How should this work from the user's perspective?

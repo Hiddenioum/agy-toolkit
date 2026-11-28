@@ -1,0 +1,68 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "AGY Toolkit",
+  "version": "0.1.0",
+  "identifier": "app.agy-toolkit.desktop",
+  "build": {
+    "frontendDist": "../src"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{
+      "label": "main",
+      "title": "AGY Toolkit",
+      "width": 1040,
+      "height": 650,
+      "minWidth": 860,
+      "minHeight": 540,
+      "decorations": false,
+      "transparent": true
+    }],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "publisher": "Hiddenioum",
+    "homepage": "https://github.com/Hiddenioum/agy-toolkit",
+    "copyright": "Copyright (C) 2026 Hiddenioum",
+    "category": "DeveloperTool",
+    "shortDescription": "Desktop manager for Antigravity installations, patches, and accounts",
+    "longDescription": "Manage local Antigravity CLI, standalone app, IDE, and VS Code extension installations, configuration patches, and multi-account sessions across Linux and Windows.",
+    "licenseFile": "../LICENSE",
+    "icon": [
+      "icons/32x32.png",
+      "icons/64x64.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/share/metainfo/app.agy-toolkit.desktop.metainfo.xml": "linux/app.agy-toolkit.desktop.metainfo.xml",
+          "/usr/share/pixmaps/agy-toolkit.png": "icons/128x128.png"
+        }
+      },
+      "rpm": {
+        "files": {
+          "/usr/share/metainfo/app.agy-toolkit.desktop.metainfo.xml": "linux/app.agy-toolkit.desktop.metainfo.xml",
+          "/usr/share/pixmaps/agy-toolkit.png": "icons/128x128.png"
+        }
+      }
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "compression": "lzma"
+      }
+    }
+  }
+}

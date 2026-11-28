@@ -1,0 +1,47 @@
+[package]
+name = "agy-toolkit"
+version = "0.1.0"
+edition = "2021"
+authors = ["Hiddenioum"]
+description = "Desktop manager for Antigravity installations, patches, and accounts"
+homepage = "https://github.com/Hiddenioum/agy-toolkit"
+repository = "https://github.com/Hiddenioum/agy-toolkit"
+license = "GPL-3.0-only"
+default-run = "agy-toolkit"
+publish = false
+
+[lib]
+name = "agy_toolkit"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agy-toolkit"
+path = "src/main.rs"
+
+[[bin]]
+name = "agy-proxy-shim"
+path = "src/bin/agy_proxy_shim.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "socks"] }
+ring = "0.17"
+rusqlite = { version = "0.32", features = ["bundled"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tauri = { version = "2", features = [] }
+tempfile = "3"
+url = "2"
+zip = { version = "2.6", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = "0.9"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+winreg = "0.56"

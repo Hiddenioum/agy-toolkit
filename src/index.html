@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AGY Toolkit</title>
+  <script src="./theme-boot.js"></script>
+  <link rel="stylesheet" href="./styles/workbench.css">
+  <script type="module" src="./main.js"></script>
+</head>
+<body>
+<div id="agy-workbench" lang="en" dir="ltr" aria-label="AGY Toolkit">
+  <svg class="icon-defs" aria-hidden="true">
+    <defs>
+      <symbol id="agy-icon-brand" viewBox="10 7 108 108"><path d="M30 64c-3.2 2-5.5-.8-3-3.6C42.5 43 45 16 64 16s21.5 27 37 44.4c2.5 2.8.2 5.6-3 3.6C78 56.5 75.5 42 64 42S50 56.5 30 64Z"/><path d="M23 105c-3.4 2.1-5.8-.9-3.2-3.8C37.5 81.8 42 53 64 53s26.5 28.8 44.2 48.2c2.6 2.9.2 5.9-3.2 3.8C82.5 96.5 78 79.5 64 79.5S45.5 96.5 23 105Z"/></symbol>
+      <symbol id="agy-icon-warning" viewBox="0 0 16 16"><path d="M7.56 1.18a.5.5 0 0 1 .88 0l6.5 12.07A.5.5 0 0 1 14.5 14h-13a.5.5 0 0 1-.44-.75L7.56 1.18ZM8 2.55 2.35 13h11.3L8 2.55ZM7.5 6v3.75h1V6h-1Zm0 4.75v1.25h1v-1.25h-1Z"/></symbol>
+      <symbol id="agy-icon-account" viewBox="0 0 16 16"><path d="M6 5C6 3.89543 6.89543 3 8 3C9.10457 3 10 3.89543 10 5C10 6.10457 9.10457 7 8 7C6.89543 7 6 6.10457 6 5ZM5.49998 8L10.5 8C11.3284 8 12 8.67157 12 9.5C12 10.6161 11.541 11.5103 10.7879 12.1148C10.0466 12.7098 9.05308 13 8 13C6.94692 13 5.95342 12.7098 5.21215 12.1148C4.45897 11.5103 4 10.6161 4 9.5C4 8.67161 4.67156 8 5.49998 8ZM8 0C3.58172 0 0 3.58172 0 8C0 12.4183 3.58172 16 8 16C12.4183 16 16 12.4183 16 8C16 3.58172 12.4183 0 8 0ZM1 8C1 4.13401 4.13401 1 8 1C11.866 1 15 4.13401 15 8C15 11.866 11.866 15 8 15C4.13401 15 1 11.866 1 8Z"/></symbol>
+      <symbol id="agy-icon-terminal" viewBox="0 0 24 24"><path d="M18.75 1.5H5.25C3.1815 1.5 1.5 3.183 1.5 5.25V18.75C1.5 20.8185 3.1815 22.5 5.25 22.5H18.75C20.8185 22.5 22.5 20.8185 22.5 18.75V5.25C22.5 3.183 20.8185 1.5 18.75 1.5ZM21 18.75C21 19.9905 19.9905 21 18.75 21H5.25C4.0095 21 3 19.9905 3 18.75V5.25C3 4.0095 4.0095 3 5.25 3H18.75C19.9905 3 21 4.0095 21 5.25V18.75ZM10.281 13.281L5.781 17.781C5.634 17.928 5.442 18 5.25 18C5.058 18 4.866 17.9265 4.719 17.781C4.4265 17.4885 4.4265 17.013 4.719 16.7205L8.688 12.7515L4.719 8.7825C4.4265 8.49 4.4265 8.0145 4.719 7.722C5.0115 7.4295 5.487 7.4295 5.7795 7.722L10.2795 12.222C10.572 12.5145 10.572 12.99 10.2795 13.2825L10.281 13.281ZM19.5 17.25C19.5 17.664 19.164 18 18.75 18H11.25C10.836 18 10.5 17.664 10.5 17.25C10.5 16.836 10.836 16.5 11.25 16.5H18.75C19.164 16.5 19.5 16.836 19.5 17.25Z"/></symbol>
+      <symbol id="agy-icon-copy" viewBox="0 0 16 16"><path d="M4 4l1-1h5.414L14 6.586V14l-1 1H5l-1-1V4zm9 3l-3-3H5v10h8V7z"/><path d="M3 1L2 2v10l1 1V2h6.414l-1-1H3z"/></symbol>
+      <symbol id="agy-icon-check" viewBox="0 0 16 16"><path d="M14.431 3.323l-8.47 10-.79-.036-3.35-4.77.818-.574 2.978 4.24 8.051-9.506.763.646z"/></symbol>
+      <symbol id="agy-icon-trash" viewBox="0 0 16 16"><path d="M14 2H10C10 0.897 9.103 0 8 0C6.897 0 6 0.897 6 2H2C1.724 2 1.5 2.224 1.5 2.5C1.5 2.776 1.724 3 2 3H2.54L3.349 12.708C3.456 13.994 4.55 15 5.84 15H10.159C11.449 15 12.543 13.993 12.65 12.708L13.459 3H13.999C14.275 3 14.499 2.776 14.499 2.5C14.499 2.224 14.275 2 13.999 2H14ZM8 1C8.551 1 9 1.449 9 2H7C7 1.449 7.449 1 8 1ZM11.655 12.625C11.591 13.396 10.934 14 10.16 14H5.841C5.067 14 4.41 13.396 4.346 12.625L3.544 3H12.458L11.656 12.625H11.655ZM7 5.5V11.5C7 11.776 6.776 12 6.5 12C6.224 12 6 11.776 6 11.5V5.5C6 5.224 6.224 5 6.5 5C6.776 5 7 5.224 7 5.5ZM10 5.5V11.5C10 11.776 9.776 12 9.5 12C9.224 12 9 11.776 9 11.5V5.5C9 5.224 9.224 5 9.5 5C9.776 5 10 5.224 10 5.5Z"/></symbol>
+      <symbol id="agy-icon-close" viewBox="0 0 16 16"><path d="M13.85 13.1502C14.05 13.3502 14.05 13.6602 13.85 13.8602C13.75 13.9602 13.62 14.0102 13.5 14.0102C13.38 14.0102 13.24 13.9602 13.15 13.8602L8 8.71023L2.85 13.8602C2.75 13.9602 2.62 14.0102 2.5 14.0102C2.38 14.0102 2.24 13.9602 2.15 13.8602C1.95 13.6602 1.95 13.3502 2.15 13.1502L7.3 8.00023L2.15 2.85023C1.95 2.65023 1.95 2.34023 2.15 2.14023C2.35 1.94023 2.66 1.94023 2.86 2.14023L8.01 7.29023L13.16 2.14023C13.36 1.94023 13.67 1.94023 13.87 2.14023C14.07 2.34023 14.07 2.65023 13.87 2.85023L8.72 8.00023L13.87 13.1502H13.85Z"/></symbol>
+      <symbol id="agy-icon-chrome-minimize" viewBox="0 0 16 16"><path d="M3 11h10v2H3z"/></symbol>
+      <symbol id="agy-icon-chrome-maximize" viewBox="0 0 16 16"><path d="M3 3v10h10V3H3zm2 2h6v6H5V5z"/></symbol>
+      <symbol id="agy-icon-chrome-restore" viewBox="0 0 16 16"><path d="M6 3v7h7V3H6zm2 2h3v3H8V5zM3 5h2v6h6v2H3V5z"/></symbol>
+      <symbol id="agy-icon-chrome-close" viewBox="0 0 16 16"><path d="M4.4 3L3 4.4 6.6 8 3 11.6 4.4 13 8 9.4 11.6 13 13 11.6 9.4 8 13 4.4 11.6 3 8 6.6 4.4 3z"/></symbol>
+      <symbol id="agy-icon-chevron-right" viewBox="0 0 16 16"><path d="M6.14601 3.14579C5.95101 3.34079 5.95101 3.65779 6.14601 3.85279L10.292 7.99879L6.14601 12.1448C5.95101 12.3398 5.95101 12.6568 6.14601 12.8518C6.34101 13.0468 6.65801 13.0468 6.85301 12.8518L11.353 8.35179C11.548 8.15679 11.548 7.83979 11.353 7.64478L6.85301 3.14479C6.65801 2.94979 6.34101 2.95079 6.14601 3.14579Z"/></symbol>
+      <symbol id="agy-icon-chevron-down" viewBox="0 0 16 16"><path d="M3.146 6.146a.5.5 0 0 1 .708 0L8 10.293l4.146-4.147a.5.5 0 0 1 .708.708l-4.5 4.5a.5.5 0 0 1-.708 0l-4.5-4.5a.5.5 0 0 1 0-.708Z"/></symbol>
+      <symbol id="agy-icon-layout-sidebar-left" viewBox="0 0 16 16"><rect x="1.35" y="1.35" width="13.3" height="13.3" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M3.85 1.5H6.4V14.5H3.85A2.35 2.35 0 0 1 1.5 12.15V3.85A2.35 2.35 0 0 1 3.85 1.5Z"/></symbol>
+      <symbol id="agy-icon-layout-sidebar-left-off" viewBox="0 0 16 16"><rect x="1.35" y="1.35" width="13.3" height="13.3" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.25 1.5V14.5" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
+      <symbol id="agy-icon-layout-panel" viewBox="0 0 16 16"><rect x="1.35" y="1.35" width="13.3" height="13.3" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M1.5 10.25H14.5V12.15A2.35 2.35 0 0 1 12.15 14.5H3.85A2.35 2.35 0 0 1 1.5 12.15V10.25Z"/></symbol>
+      <symbol id="agy-icon-layout-panel-off" viewBox="0 0 16 16"><rect x="1.35" y="1.35" width="13.3" height="13.3" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M1.5 10.45H14.5" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
+      <symbol id="agy-icon-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="8" cy="4.85" r="0.85"/><path d="M8 7.2V11.45" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></symbol>
+      <symbol id="agy-icon-settings-gear" viewBox="0 0 16 16"><path d="M6.61 3.15L6.84 1.40H9.16L9.39 3.15A5.05 5.05 0 0 1 11.51 4.37L13.13 3.69L14.30 5.71L12.90 6.78A5.05 5.05 0 0 1 12.90 9.22L14.30 10.29L13.13 12.31L11.51 11.63A5.05 5.05 0 0 1 9.39 12.85L9.16 14.60H6.84L6.61 12.85A5.05 5.05 0 0 1 4.49 11.63L2.87 12.31L1.70 10.29L3.10 9.22A5.05 5.05 0 0 1 3.10 6.78L1.70 5.71L2.87 3.69L4.49 4.37A5.05 5.05 0 0 1 6.61 3.15Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.1" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
+      <symbol id="agy-icon-star" viewBox="0 0 16 16"><path d="M8 1.35l1.92 3.89 4.29.62-3.1 3.03.73 4.27L8 11.14l-3.84 2.02.73-4.27-3.1-3.03 4.29-.62L8 1.35Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></symbol>
+      <symbol id="agy-icon-github" viewBox="0 0 16 16"><path d="M8 0.5C3.58 0.5 0 4.08 0 8.5c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8.5c0-4.42-3.58-8-8-8Z"/></symbol>
+      <symbol id="agy-icon-extensions" viewBox="0 0 16 16"><path d="M15 4.95703C15 4.58711 14.8563 4.24054 14.5949 3.97992L12.0096 1.39234C11.4879 0.86922 10.5788 0.86922 10.0571 1.39234L8 3.45119V3.32321C8 2.55068 7.37187 1.922 6.6 1.922H2.4C1.62813 1.922 1 2.55068 1 3.32321V13.5988C1 14.3713 1.62813 15 2.4 15H12.6667C13.4385 15 14.0667 14.3713 14.0667 13.5988V9.39514C14.0667 8.62261 13.4385 7.99393 12.6667 7.99393H12.5379L14.5949 5.93508C14.8553 5.67445 15 5.32602 15 4.95703ZM2.4 2.85521H6.6C6.85667 2.85521 7.06667 3.06446 7.06667 3.32228V7.99299H1.93333V3.32228C1.93333 3.06446 2.14333 2.85521 2.4 2.85521ZM1.93333 13.5979V8.92714H7.06667V14.0649H2.4C2.14333 14.0649 1.93333 13.8547 1.93333 13.5979ZM13.1333 9.39421V13.5979C13.1333 13.8547 12.9233 14.0649 12.6667 14.0649H8V8.92714H12.6667C12.9233 8.92714 13.1333 9.13638 13.1333 9.39421ZM8 7.99299V6.46287L9.5288 7.99299H8ZM13.9351 5.2737L11.3488 7.86221C11.1789 8.03223 10.8859 8.03223 10.716 7.86221L8.12973 5.2737C8.0448 5.18963 7.99813 5.07753 7.99813 4.95796C7.99813 4.83839 8.0448 4.7263 8.12973 4.64129L10.716 2.05278C10.8009 1.96777 10.9129 1.92106 11.0324 1.92106C11.1519 1.92106 11.2639 1.96777 11.3488 2.05278L13.9351 4.64129C14.02 4.72536 14.0667 4.83746 14.0667 4.95703C14.0667 5.0766 14.02 5.1887 13.9351 5.2737Z"/></symbol>
+      <symbol id="agy-icon-window" viewBox="0 0 16 16"><path d="M4 1C2.34315 1 1 2.34315 1 4V12C1 13.6569 2.34315 15 4 15H12C13.6569 15 15 13.6569 15 12V4C15 2.34315 13.6569 1 12 1H4ZM2 4C2 2.89543 2.89543 2 4 2H12C13.1046 2 14 2.89543 14 4H2ZM2 5H14V12C14 13.1046 13.1046 14 12 14H4C2.89543 14 2 13.1046 2 12V5Z"/></symbol>
+      <symbol id="agy-icon-code" viewBox="0 0 16 16"><path d="M9.80307 3.0431C10.0554 3.15525 10.1691 3.45073 10.0569 3.70307L6.05691 12.7031C5.94475 12.9554 5.64927 13.0691 5.39693 12.9569C5.14459 12.8448 5.03094 12.5493 5.14309 12.2969L9.14309 3.29693C9.25525 3.04459 9.55073 2.93094 9.80307 3.0431ZM4.33218 5.3763C4.53857 5.55976 4.55716 5.87579 4.3737 6.08218L2.66898 8L4.3737 9.91782C4.55716 10.1242 4.53857 10.4402 4.33218 10.6237C4.12579 10.8072 3.80975 10.7886 3.6263 10.5822L1.6263 8.33218C1.4579 8.14274 1.4579 7.85726 1.6263 7.66782L3.6263 5.41782C3.80975 5.21143 4.12579 5.19284 4.33218 5.3763ZM11.6678 5.3763C11.8742 5.19284 12.1902 5.21143 12.3737 5.41782L14.3737 7.66782C14.5421 7.85726 14.5421 8.14274 14.3737 8.33218L12.3737 10.5822C12.1902 10.7886 11.8742 10.8072 11.6678 10.6237C11.4614 10.4402 11.4428 10.1242 11.6263 9.91782L13.331 8L11.6263 6.08218C11.4428 5.87579 11.4614 5.55976 11.6678 5.3763Z"/></symbol>
+      <symbol id="agy-icon-folder" viewBox="0 0 16 16"><path d="M1.5 2.75A1.25 1.25 0 0 1 2.75 1.5h3.19c.33 0 .65.13.88.37l1.06 1.06c.05.05.11.07.18.07h5.19c.69 0 1.25.56 1.25 1.25v8c0 .69-.56 1.25-1.25 1.25H2.75c-.69 0-1.25-.56-1.25-1.25v-9.5Zm1.25-.25a.25.25 0 0 0-.25.25v9.5c0 .14.11.25.25.25h10.5a.25.25 0 0 0 .25-.25v-8a.25.25 0 0 0-.25-.25H8.06c-.33 0-.65-.13-.88-.37L6.12 2.57a.25.25 0 0 0-.18-.07H2.75Z"/></symbol>
+      <symbol id="agy-icon-folder-open" viewBox="0 0 16 16"><path d="M9.5 2h4a.5.5 0 0 1 .5.5v4a.5.5 0 0 1-1 0V3.707L8.354 8.354a.5.5 0 1 1-.708-.708L12.293 3H9.5a.5.5 0 0 1 0-1ZM3.5 4A1.5 1.5 0 0 0 2 5.5v7A1.5 1.5 0 0 0 3.5 14h7a1.5 1.5 0 0 0 1.5-1.5V9.5a.5.5 0 0 0-1 0v3a.5.5 0 0 1-.5.5h-7a.5.5 0 0 1-.5-.5v-7a.5.5 0 0 1 .5-.5h3a.5.5 0 0 0 0-1h-3Z"/></symbol>
+      <symbol id="agy-icon-lock" viewBox="0 0 16 16"><path d="M8 1a3.5 3.5 0 0 0-3.5 3.5V7H3.75C3.06 7 2.5 7.56 2.5 8.25v5.5c0 .69.56 1.25 1.25 1.25h8.5c.69 0 1.25-.56 1.25-1.25v-5.5C13.5 7.56 12.94 7 12.25 7H11.5V4.5A3.5 3.5 0 0 0 8 1ZM5.5 4.5a2.5 2.5 0 0 1 5 0V7h-5V4.5Zm-1.75 3.5h8.5c.14 0 .25.11.25.25v5.5a.25.25 0 0 1-.25.25h-8.5a.25.25 0 0 1-.25-.25v-5.5c0-.14.11-.25.25-.25Zm4.25 1.75a.75.75 0 0 0-.75.75v1.5a.75.75 0 0 0 1.5 0v-1.5a.75.75 0 0 0-.75-.75Z"/></symbol>
+      <symbol id="agy-icon-arrow-up" viewBox="0 0 16 16"><path d="M8 2.25a.5.5 0 0 1 .354.146l4.25 4.25a.5.5 0 0 1-.708.708L8.5 3.957V13.25a.5.5 0 0 1-1 0V3.957L4.104 7.354a.5.5 0 1 1-.708-.708l4.25-4.25A.5.5 0 0 1 8 2.25Z"/></symbol>
+    </defs>
+  </svg>
+  <div class="resize-handles" aria-hidden="true">
+    <span data-resize="north"></span>
+    <span data-resize="south"></span>
+    <span data-resize="west"></span>
+    <span data-resize="east"></span>
+    <span data-resize="north_west"></span>
+    <span data-resize="north_east"></span>
+    <span data-resize="south_west"></span>
+    <span data-resize="south_east"></span>
+  </div>
+  <header class="titlebar">
+    <div class="titlebar-start">
+      <span class="brand" aria-hidden="true"><svg aria-hidden="true"><use href="#agy-icon-brand"></use></svg></span>
+      <button type="button" class="terminal-button" id="ag-terminal-button" aria-expanded="true" aria-controls="ag-terminal">Log Console</button>
+    </div>
+    <span class="title">AGY Toolkit</span>
+    <div class="titlebar-end">
+      <div class="panel-controls" role="group" aria-label="Panel controls">
+        <button type="button" id="ag-toggle-sidebar" aria-label="Toggle Primary Side Bar" data-tooltip="Toggle Primary Side Bar" aria-controls="ag-sidebar" aria-pressed="true"><svg class="codicon" aria-hidden="true"><use id="ag-sidebar-icon" href="#agy-icon-layout-sidebar-left"></use></svg></button>
+        <button type="button" id="ag-toggle-terminal" aria-label="Toggle Panel" data-tooltip="Toggle Panel" aria-controls="ag-terminal-panel" aria-pressed="true"><svg class="codicon" aria-hidden="true"><use id="ag-panel-icon" href="#agy-icon-layout-panel"></use></svg></button>
+      </div>
+      <div class="window-controls">
+        <button type="button" data-window-action="minimize" aria-label="Minimize" data-tooltip="Minimize"><svg class="codicon" aria-hidden="true"><use href="#agy-icon-chrome-minimize"></use></svg></button>
+        <button type="button" id="ag-window-maximize" data-window-action="toggle_maximize" aria-label="Maximize" data-tooltip="Maximize"><svg class="codicon" aria-hidden="true"><use id="ag-max-icon" href="#agy-icon-chrome-maximize"></use></svg></button>
+        <button type="button" data-window-action="close" aria-label="Close" data-tooltip="Close"><svg class="codicon" aria-hidden="true"><use href="#agy-icon-chrome-close"></use></svg></button>
+      </div>
+    </div>
+  </header>
+  <div class="workbench">
+    <div class="explorer-frame">
+      <nav class="activity" aria-label="Sidebar views">
+        <button type="button" data-view="programs" aria-label="Antigravity" data-tooltip="Antigravity" aria-pressed="true"><svg viewBox="-3 -3 102 102" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="round"><path d="M85.973 89.344c5.25 3.937 13.125 1.312 5.907-5.906-21.657-21-17.063-78.75-43.97-78.75-26.905 0-22.312 57.75-43.968 78.75-7.875 7.874.656 9.843 5.906 5.906C30.192 75.563 28.88 51.28 47.911 51.28c19.031 0 17.719 24.282 38.062 38.063Z"/></svg></button>
+        <button type="button" data-view="accounts" aria-label="Profiles" data-tooltip="Profiles" aria-pressed="false"><svg class="codicon" aria-hidden="true"><use href="#agy-icon-account"></use></svg></button>
+        <span class="activity-spacer" aria-hidden="true"></span>
+        <button type="button" class="activity-bottom-btn" data-special-tab="about" aria-label="About" data-tooltip="About" aria-pressed="false">
+          <svg class="codicon" aria-hidden="true"><use href="#agy-icon-info"></use></svg>
+          <span class="activity-badge-dot" id="ag-about-update-dot" hidden></span>
+        </button>
+        <button type="button" class="activity-bottom-btn" data-special-tab="settings" aria-label="Settings" data-tooltip="Settings" aria-pressed="false">
+          <svg class="codicon" aria-hidden="true"><use href="#agy-icon-settings-gear"></use></svg>
+        </button>
+      </nav>
+      <aside class="sidebar" id="ag-sidebar" aria-label="Explorer">
+        <button type="button" class="tree-heading" id="ag-tree-heading" aria-expanded="true" aria-controls="ag-tree">Antigravity</button>
+        <div class="disclosure" id="ag-tree-panel">
+          <div class="disclosure-body"><div class="tree-list" id="ag-tree"></div></div>
+        </div>
+      </aside>
+    </div>
+    <div class="editor">
+      <div class="editor-pane">
+        <div class="tabs" id="ag-tabs" aria-label="Open tabs"></div>
+        <div class="monaco-progress-container" id="ag-progress" role="progressbar" aria-label="Operation in progress" hidden><div class="progress-bit"></div></div>
+        <nav class="breadcrumb" id="ag-breadcrumb" aria-label="Current location"></nav>
+        <div class="content" id="ag-content">
+          <section id="ag-program-panel" aria-label="Program details" hidden></section>
+          <section id="ag-account-panel" aria-label="Profile details" hidden></section>
+          <section id="ag-about-panel" aria-label="About AGY Toolkit" hidden></section>
+          <section id="ag-settings-panel" aria-label="Settings" hidden></section>
+          <section class="empty-editor" id="ag-empty-panel" aria-label="No open tabs">
+            <svg class="empty-watermark" aria-hidden="true"><use href="#agy-icon-brand"></use></svg>
+          </section>
+        </div>
+      </div>
+      <div class="disclosure" id="ag-terminal-panel">
+        <div class="disclosure-body">
+          <div class="terminal-divider" id="ag-terminal-divider" role="separator" aria-label="Resize log console" aria-orientation="horizontal" aria-controls="ag-terminal" aria-valuemin="96" aria-valuenow="152" tabindex="0"></div>
+          <section class="output" id="ag-terminal" aria-label="Log Console">
+            <div class="output-head">
+              <span class="active">Log Console</span>
+              <div class="output-actions">
+                <button type="button" class="output-btn" id="ag-copy-logs" aria-label="Copy all logs" data-tooltip="Copy all logs"><svg class="codicon" aria-hidden="true"><use id="ag-copy-icon" href="#agy-icon-copy"></use></svg></button>
+                <button type="button" class="output-btn" id="ag-clear-logs" aria-label="Clear console" data-tooltip="Clear console"><svg class="codicon" aria-hidden="true"><use href="#agy-icon-trash"></use></svg></button>
+                <button type="button" class="output-btn" id="ag-close-terminal" aria-label="Hide log console" data-tooltip="Hide log console"><svg class="codicon" aria-hidden="true"><use href="#agy-icon-close"></use></svg></button>
+              </div>
+            </div>
+            <div class="output-lines" id="ag-output" role="log" aria-live="polite"></div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="modal-backdrop" id="ag-modal" hidden>
+    <div class="modal-dialog" role="alertdialog" aria-modal="true" aria-labelledby="ag-modal-title" aria-describedby="ag-modal-desc">
+      <div class="modal-body">
+        <span class="modal-icon" id="ag-modal-icon" aria-hidden="true"></span>
+        <div class="modal-copy">
+          <h3 class="modal-title" id="ag-modal-title"></h3>
+          <p class="modal-message" id="ag-modal-desc"></p>
+          <p class="modal-detail sub" id="ag-modal-detail" hidden></p>
+          <div class="modal-input-wrap" id="ag-modal-input-wrap" hidden>
+            <input type="password" class="modal-password-input" id="ag-modal-password" placeholder="System password" autocomplete="off" spellcheck="false">
+            <p class="modal-input-error" id="ag-modal-error" hidden></p>
+          </div>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="action" id="ag-modal-cancel">Cancel</button>
+        <button type="button" class="action" id="ag-modal-secondary" hidden></button>
+        <button type="button" class="action primary" id="ag-modal-confirm">Confirm</button>
+      </div>
+    </div>
+  </div>
+  <div class="modal-backdrop" id="ag-update-modal" hidden>
+    <div class="modal-dialog update-modal-dialog" role="alertdialog" aria-modal="true" aria-labelledby="ag-update-title" aria-describedby="ag-update-desc">
+      <div class="modal-body">
+        <span class="modal-icon" id="ag-update-icon" aria-hidden="true"></span>
+        <div class="modal-copy">
+          <div class="update-modal-head">
+            <h3 class="modal-title" id="ag-update-title"></h3>
+            <span class="update-kind-pill" id="ag-update-pill" hidden></span>
+          </div>
+          <p class="modal-message" id="ag-update-desc"></p>
+          <div class="update-notes-box" id="ag-update-notes" hidden></div>
+          <div class="update-progress-wrap" id="ag-update-progress-wrap" hidden>
+            <div class="install-progress-head">
+              <span class="install-progress-phase" id="ag-update-phase">Preparing update…</span>
+              <span class="install-progress-stats" id="ag-update-stats"></span>
+            </div>
+            <div class="install-progress-track">
+              <div class="install-progress-fill is-indeterminate" id="ag-update-fill"></div>
+            </div>
+          </div>
+          <div class="modal-input-wrap" id="ag-update-auth-wrap" hidden>
+            <input type="password" class="modal-password-input" id="ag-update-password" placeholder="System password (sudo)" autocomplete="off" spellcheck="false">
+          </div>
+          <p class="modal-input-error" id="ag-update-error" hidden></p>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="action" id="ag-update-dismiss">Later</button>
+        <button type="button" class="action primary" id="ag-update-install">Update &amp; Restart</button>
+      </div>
+    </div>
+  </div>
+  <div class="ag-tooltip" id="ag-tooltip" role="tooltip" hidden></div>
+</div>
+</body>
+</html>

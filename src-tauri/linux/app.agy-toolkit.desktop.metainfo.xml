@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.agy-toolkit.desktop</id>
+  <name>AGY Toolkit</name>
+  <summary>Desktop manager for Antigravity installations, patches, and accounts</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <developer id="io.github.hiddenioum">
+    <name>Hiddenioum</name>
+  </developer>
+  <launchable type="desktop-id">AGY Toolkit.desktop</launchable>
+  <icon type="stock">agy-toolkit</icon>
+  <icon type="remote" width="512" height="512">https://raw.githubusercontent.com/Hiddenioum/agy-toolkit/main/src-tauri/icons/icon.png</icon>
+  <description>
+    <p>
+      AGY Toolkit manages local Antigravity CLI, standalone app, IDE, and VS Code extension installations from a single lightweight workbench.
+    </p>
+    <p>
+      Install or update clients in place, toggle local Region, Right-to-left (RTL), and Proxy patches, and switch between encrypted Google account profiles while checking live model quotas.
+    </p>
+  </description>
+  <url type="homepage">https://github.com/Hiddenioum/agy-toolkit</url>
+  <url type="bugtracker">https://github.com/Hiddenioum/agy-toolkit/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Dark workbench theme</caption>
+      <image type="source" width="1064" height="677">https://raw.githubusercontent.com/Hiddenioum/agy-toolkit/main/docs/assets/preview-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Light workbench theme</caption>
+      <image type="source" width="1064" height="677">https://raw.githubusercontent.com/Hiddenioum/agy-toolkit/main/docs/assets/preview-light.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-11-28" />
+  </releases>
+</component>

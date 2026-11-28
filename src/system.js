@@ -1,0 +1,500 @@
+const THEME_STORAGE_KEY = 'agy.theme';
+export const APP_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+const ELEVATION_REQUIRED_PREFIX = 'ELEVATION_REQUIRED:';
+const ELEVATION_INVALID_PREFIX = 'ELEVATION_INVALID_PASSWORD:';
+
+let mediaQuery = null;
+let promptedVersionThisSession = null;
+let updateModalOpen = false;
+let updateInstalling = false;
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+export function getThemePreference() {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'dark' || saved === 'light' || saved === 'system') return saved;
+  } catch {}
+  return 'system';
+}
+
+export function resolveTheme(pref) {
+  if (pref === 'dark' || pref === 'light') return pref;
+  const prefersLight = typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: light)').matches;
+  return prefersLight ? 'light' : 'dark';
+}
+
+export function applyThemePreference(ctx, pref, persist = true) {
+  const valid = pref === 'dark' || pref === 'light' || pref === 'system' ? pref : 'system';
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, valid);
+    } catch {}
+  }
+  const resolved = resolveTheme(valid);
+  document.documentElement.dataset.themePref = valid;
+  document.documentElement.dataset.resolvedTheme = resolved;
+  ctx.root.dataset.themePref = valid;
+  ctx.root.dataset.resolvedTheme = resolved;
+  ctx.state.themePref = valid;
+  if (ctx.state.active === 'settings') {
+    renderSettingsPanel(ctx);
+  }
+}
+
+export function renderAboutPanel(ctx) {
+  const panel = ctx.get('about-panel');
+  if (!panel) return;
+  const about = ctx.state.aboutInfo ?? {
+    version: '0.1.0',
+    author: 'Hiddenioum',
+    license: 'GPL-3.0 License',
+    environment: /^Win/.test(navigator.platform) ? 'Windows x64 · Tauri v2' : 'Linux x64 · Tauri v2',
+    githubProfileUrl: 'https://github.com/Hiddenioum',
+    githubRepoUrl: 'https://github.com/Hiddenioum/agy-toolkit',
+    githubReleasesUrl: 'https://github.com/Hiddenioum/agy-toolkit/releases',
+    githubIssuesUrl: 'https://github.com/Hiddenioum/agy-toolkit/issues/new',
+  };
+  const upd = ctx.state.appUpdate;
+  const checking = ctx.isBusy('app-update-check');
+  const hasNew = Boolean(upd?.updateAvailable);
+
+  let statusBadge = '';
+  if (checking) {
+    statusBadge = '<span class="version-badge">Checking…</span>';
+  } else if (hasNew) {
+    const toneClass = upd.mandatory ? 'is-mandatory' : '';
+    statusBadge = `<span class="update-badge ${toneClass}">${ctx.icon('arrow-up')}v${escapeHtml(upd.latestVersion)} ${upd.mandatory ? 'required' : 'available'}</span>`;
+  } else {
+    statusBadge = `<span class="about-uptodate-badge">${ctx.icon('check')}Up to date</span>`;
+  }
+
+  const primaryUpdateBtn = hasNew
+    ? `<button type="button" class="action primary" data-action="trigger-app-update" ${updateInstalling ? 'disabled' : ''}>Update &amp; Restart</button>`
+    : `<button type="button" class="action" data-action="check-app-update" ${checking ? 'disabled' : ''}>${checking ? 'Checking…' : 'Check for Updates'}</button>`;
+
+  panel.innerHTML = `
+    <div class="about-hero-card">
+      <div class="about-hero-identity">
+        <div class="about-logo-tile" aria-hidden="true">
+          <svg aria-hidden="true"><use href="#agy-icon-brand"></use></svg>
+        </div>
+        <div class="about-hero-copy">
+          <div class="about-title-row">
+            <h2>AGY Toolkit</h2>
+            <span class="version-badge">v${escapeHtml(about.version)}</span>
+            ${statusBadge}
+          </div>
+          <p class="sub">Manage local Antigravity installations, patches, and saved accounts.</p>
+        </div>
+      </div>
+      <div class="actions">
+        ${primaryUpdateBtn}
+      </div>
+    </div>
+
+    <div class="about-meta-grid">
+      <div class="about-meta-card">
+        <span class="about-meta-label">Author</span>
+        <button type="button" class="about-author-link" data-action="open-url" data-url="${escapeHtml(about.githubProfileUrl)}" data-tooltip="${escapeHtml(about.githubProfileUrl)}">
+          ${ctx.icon('github')}<span>${escapeHtml(about.author)}</span>
+        </button>
+      </div>
+      <div class="about-meta-card">
+        <span class="about-meta-label">License</span>
+        <span class="about-meta-value">${escapeHtml(about.license)}</span>
+      </div>
+      <div class="about-meta-card">
+        <span class="about-meta-label">Environment</span>
+        <span class="about-meta-value">${escapeHtml(about.environment)}</span>
+      </div>
+    </div>
+
+    <div class="program-settings about-links-card">
+      <div class="setting">
+        <div>
+          <p class="setting-title">Open Source on GitHub</p>
+          <p class="description">If AGY Toolkit is useful to you, consider starring the repository on GitHub.</p>
+        </div>
+        <div class="actions">
+          <button type="button" class="action star-btn" data-action="open-url" data-url="${escapeHtml(about.githubRepoUrl)}" data-tooltip="${escapeHtml(about.githubRepoUrl)}">
+            ${ctx.icon('star')}<span>Star on GitHub</span>
+          </button>
+        </div>
+      </div>
+      <div class="setting">
+        <div>
+          <p class="setting-title">Feedback &amp; Release Notes</p>
+          <p class="description">Report bugs, request features, or browse version changelogs on GitHub.</p>
+        </div>
+        <div class="actions">
+          <button type="button" class="action" data-action="open-url" data-url="${escapeHtml(about.githubReleasesUrl)}" data-tooltip="${escapeHtml(about.githubReleasesUrl)}">Changelog</button>
+          <button type="button" class="action" data-action="open-url" data-url="${escapeHtml(about.githubIssuesUrl)}" data-tooltip="${escapeHtml(about.githubIssuesUrl)}">Report Issue</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderSettingsPanel(ctx) {
+  const panel = ctx.get('settings-panel');
+  if (!panel) return;
+  const currentPref = ctx.state.themePref || getThemePreference();
+  const options = [
+    { id: 'system', label: 'System' },
+    { id: 'dark', label: 'Dark' },
+    { id: 'light', label: 'Light' },
+  ];
+
+  panel.innerHTML = `
+    <div class="heading-actions settings-header">
+      <div class="program-heading">
+        <div class="program-title-row">
+          <h2>Settings</h2>
+        </div>
+        <p class="sub">Workbench preferences.</p>
+      </div>
+    </div>
+    <div class="program-settings">
+      <div class="setting">
+        <div>
+          <p class="setting-title">Color Theme</p>
+          <p class="description">Follow your system theme automatically or pick a fixed appearance.</p>
+        </div>
+        <div class="theme-segmented" role="radiogroup" aria-label="Color Theme">
+          ${options.map(opt => `
+            <button
+              type="button"
+              class="theme-segment"
+              role="radio"
+              data-action="set-theme"
+              data-theme="${opt.id}"
+              aria-checked="${currentPref === opt.id}"
+            >${opt.label}</button>
+          `).join('')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function syncUpdateDot(ctx) {
+  const dot = ctx.get('about-update-dot');
+  if (!dot) return;
+  const hasNew = Boolean(ctx.state.appUpdate?.updateAvailable);
+  dot.hidden = !hasNew;
+  dot.classList.toggle('is-mandatory', Boolean(ctx.state.appUpdate?.mandatory));
+}
+
+function updateModalProgressDom(ctx, payload) {
+  const wrap = ctx.get('update-progress-wrap');
+  const phaseEl = ctx.get('update-phase');
+  const statsEl = ctx.get('update-stats');
+  const fillEl = ctx.get('update-fill');
+  if (!wrap || !phaseEl || !statsEl || !fillEl) return;
+
+  if (!payload || payload.done) {
+    if (!updateInstalling) wrap.hidden = true;
+    return;
+  }
+
+  wrap.hidden = false;
+  phaseEl.textContent = payload.phase || 'Downloading update…';
+  const parts = [];
+  if (Number.isFinite(payload.downloadedBytes) && Number.isFinite(payload.totalBytes) && payload.totalBytes > 0) {
+    parts.push(`${formatBytes(payload.downloadedBytes)} / ${formatBytes(payload.totalBytes)}`);
+  }
+  if (Number.isFinite(payload.speedBps) && payload.speedBps > 0) {
+    parts.push(`${formatBytes(payload.speedBps)}/s`);
+  }
+  if (Number.isFinite(payload.percent)) {
+    parts.push(`${payload.percent}%`);
+  }
+  statsEl.textContent = parts.join(' · ');
+
+  if (Number.isFinite(payload.percent)) {
+    fillEl.classList.remove('is-indeterminate');
+    fillEl.style.width = `${Math.max(0, Math.min(100, payload.percent))}%`;
+  } else {
+    fillEl.classList.add('is-indeterminate');
+    fillEl.style.width = '';
+  }
+}
+
+export function openAppUpdateModal(ctx, info) {
+  if (!info?.updateAvailable) return;
+  const modal = ctx.get('update-modal');
+  const iconEl = ctx.get('update-icon');
+  const titleEl = ctx.get('update-title');
+  const pillEl = ctx.get('update-pill');
+  const descEl = ctx.get('update-desc');
+  const notesEl = ctx.get('update-notes');
+  const progressWrap = ctx.get('update-progress-wrap');
+  const authWrap = ctx.get('update-auth-wrap');
+  const pwInput = ctx.get('update-password');
+  const errorEl = ctx.get('update-error');
+  const dismissBtn = ctx.get('update-dismiss');
+  const installBtn = ctx.get('update-install');
+
+  const mandatory = Boolean(info.mandatory);
+  updateModalOpen = true;
+  updateInstalling = false;
+
+  iconEl.dataset.tone = mandatory ? 'warn' : 'info';
+  iconEl.innerHTML = ctx.icon(mandatory ? 'warning' : 'info');
+  titleEl.textContent = mandatory
+    ? `Update Required — v${info.latestVersion}`
+    : `Update Available — v${info.latestVersion}`;
+
+  pillEl.textContent = mandatory ? 'Mandatory' : 'New Release';
+  pillEl.className = 'update-kind-pill ' + (mandatory ? 'is-mandatory' : 'is-optional');
+  pillEl.hidden = false;
+
+  descEl.textContent = mandatory
+    ? `Version ${info.latestVersion} is required to continue using AGY Toolkit (installed: v${info.currentVersion}).`
+    : `AGY Toolkit v${info.latestVersion} is ready to install (installed: v${info.currentVersion}).`;
+
+  if (info.notes) {
+    notesEl.textContent = info.notes;
+    notesEl.hidden = false;
+  } else {
+    notesEl.textContent = '';
+    notesEl.hidden = true;
+  }
+
+  progressWrap.hidden = true;
+  authWrap.hidden = true;
+  pwInput.value = '';
+  pwInput.classList.remove('has-error');
+  errorEl.textContent = '';
+  errorEl.hidden = true;
+
+  dismissBtn.textContent = mandatory ? 'Quit' : 'Later';
+  dismissBtn.disabled = false;
+  installBtn.textContent = info.canSelfInstall ? 'Update & Restart' : 'Download Release';
+  installBtn.disabled = false;
+
+  modal.hidden = false;
+  installBtn.focus();
+
+  const cleanup = () => {
+    document.removeEventListener('keydown', onKeyDown, true);
+    modal.removeEventListener('click', onBackdrop);
+    dismissBtn.removeEventListener('click', onDismiss);
+    installBtn.removeEventListener('click', onInstall);
+    pwInput.removeEventListener('input', onPwInput);
+  };
+
+  const closeOptional = () => {
+    if (mandatory || updateInstalling) return;
+    cleanup();
+    updateModalOpen = false;
+    modal.hidden = true;
+  };
+
+  const startInstall = async () => {
+    if (updateInstalling) return;
+    let sudoPassword = null;
+    if (!authWrap.hidden) {
+      sudoPassword = pwInput.value;
+      if (!sudoPassword) {
+        errorEl.textContent = 'Please enter your system password to install the update.';
+        errorEl.hidden = false;
+        pwInput.classList.add('has-error');
+        pwInput.focus();
+        return;
+      }
+    }
+
+    errorEl.hidden = true;
+    pwInput.classList.remove('has-error');
+    updateInstalling = true;
+    installBtn.disabled = true;
+    dismissBtn.disabled = true;
+    installBtn.textContent = 'Updating…';
+    updateModalProgressDom(ctx, { phase: 'Starting update…', percent: null, done: false });
+
+    try {
+      await ctx.invoke('install_app_update', { sudoPassword });
+      if (!info.canSelfInstall && !mandatory) {
+        updateInstalling = false;
+        cleanup();
+        updateModalOpen = false;
+        modal.hidden = true;
+      }
+    } catch (rawErr) {
+      updateInstalling = false;
+      progressWrap.hidden = true;
+      installBtn.disabled = false;
+      dismissBtn.disabled = false;
+      installBtn.textContent = info.canSelfInstall ? 'Update & Restart' : 'Download Release';
+
+      const msg = String(rawErr ?? '');
+      if (msg.startsWith(ELEVATION_REQUIRED_PREFIX)) {
+        authWrap.hidden = false;
+        errorEl.textContent = msg.slice(ELEVATION_REQUIRED_PREFIX.length).trim()
+          || 'Administrator privileges are required to install this update.';
+        errorEl.hidden = false;
+        pwInput.value = '';
+        pwInput.focus();
+        return;
+      }
+      if (msg.startsWith(ELEVATION_INVALID_PREFIX)) {
+        authWrap.hidden = false;
+        errorEl.textContent = msg.slice(ELEVATION_INVALID_PREFIX.length).trim()
+          || 'Incorrect password. Please try again.';
+        errorEl.hidden = false;
+        pwInput.classList.add('has-error');
+        pwInput.select();
+        pwInput.focus();
+        return;
+      }
+
+      errorEl.textContent = msg || 'Update failed.';
+      errorEl.hidden = false;
+      ctx.log('App update failed: ' + msg, 'error');
+    }
+  };
+
+  const onDismiss = () => {
+    if (updateInstalling) return;
+    if (mandatory) {
+      void ctx.invoke('quit_application');
+    } else {
+      closeOptional();
+    }
+  };
+
+  const onInstall = () => {
+    void startInstall();
+  };
+
+  const onBackdrop = event => {
+    if (event.target === modal && !mandatory && !updateInstalling) {
+      closeOptional();
+    }
+  };
+
+  const onPwInput = () => {
+    if (!errorEl.hidden) {
+      errorEl.hidden = true;
+      pwInput.classList.remove('has-error');
+    }
+  };
+
+  const onKeyDown = event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!mandatory && !updateInstalling) closeOptional();
+    } else if (event.key === 'Enter' && document.activeElement === pwInput) {
+      event.preventDefault();
+      event.stopPropagation();
+      void startInstall();
+    } else if (event.key === 'Tab') {
+      const focusable = [!authWrap.hidden ? pwInput : null, dismissBtn, installBtn]
+        .filter(el => el && !el.disabled);
+      if (!focusable.length) return;
+      const idx = focusable.indexOf(document.activeElement);
+      event.preventDefault();
+      const next = event.shiftKey
+        ? (idx <= 0 ? focusable.length - 1 : idx - 1)
+        : (idx < 0 || idx >= focusable.length - 1 ? 0 : idx + 1);
+      focusable[next].focus();
+    }
+  };
+
+  cleanup();
+  document.addEventListener('keydown', onKeyDown, true);
+  modal.addEventListener('click', onBackdrop);
+  dismissBtn.addEventListener('click', onDismiss);
+  installBtn.addEventListener('click', onInstall);
+  pwInput.addEventListener('input', onPwInput);
+}
+
+export async function checkAppUpdates(ctx, { manual = false } = {}) {
+  if (ctx.isBusy('app-update-check')) return;
+  ctx.setBusy('app-update-check', true);
+  if (ctx.state.active === 'about') renderAboutPanel(ctx);
+
+  try {
+    const info = await ctx.invoke('check_app_update', { force: manual });
+    ctx.state.appUpdate = info;
+    syncUpdateDot(ctx);
+    if (ctx.state.active === 'about') renderAboutPanel(ctx);
+
+    if (info.updateAvailable) {
+      const shouldAutoShow = info.mandatory
+        || manual
+        || promptedVersionThisSession !== info.latestVersion;
+      if (shouldAutoShow && !updateModalOpen) {
+        promptedVersionThisSession = info.latestVersion;
+        openAppUpdateModal(ctx, info);
+      }
+      if (manual) {
+        ctx.log(`AGY Toolkit v${info.latestVersion} is available.`, info.mandatory ? 'warn' : 'ok');
+      }
+    } else if (manual) {
+      ctx.log(`AGY Toolkit v${info.currentVersion} is up to date.`, 'ok');
+    }
+  } catch (error) {
+    if (manual) {
+      ctx.showTerminal(true);
+      ctx.log('Could not check for AGY Toolkit updates: ' + error, 'error');
+    }
+  } finally {
+    ctx.setBusy('app-update-check', false);
+    if (ctx.state.active === 'about') renderAboutPanel(ctx);
+  }
+}
+
+export async function initSystem(ctx) {
+  applyThemePreference(ctx, getThemePreference(), false);
+
+  if (typeof matchMedia === 'function') {
+    mediaQuery = matchMedia('(prefers-color-scheme: light)');
+    mediaQuery.addEventListener('change', () => {
+      if (getThemePreference() === 'system') {
+        applyThemePreference(ctx, 'system', false);
+      }
+    });
+  }
+
+  if (window.__TAURI__?.event?.listen) {
+    window.__TAURI__.event.listen('app-update-progress', event => {
+      updateModalProgressDom(ctx, event?.payload);
+    });
+  }
+
+  try {
+    ctx.state.aboutInfo = await ctx.invoke('app_about_info');
+    if (ctx.state.active === 'about') renderAboutPanel(ctx);
+  } catch {}
+
+  setTimeout(() => {
+    void checkAppUpdates(ctx, { manual: false });
+  }, 1100);
+
+  setInterval(() => {
+    void checkAppUpdates(ctx, { manual: false });
+  }, APP_UPDATE_INTERVAL_MS);
+}

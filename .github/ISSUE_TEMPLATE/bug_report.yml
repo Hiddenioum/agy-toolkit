@@ -1,0 +1,37 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in AGY Toolkit
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System & Architecture
+      options:
+        - Windows 11 / 10 (x64)
+        - Windows 11 (ARM64)
+        - Linux — Debian / Ubuntu (.deb)
+        - Linux — Fedora / RHEL / openSUSE (.rpm)
+        - Linux — Arch / Other (.AppImage)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: AGY Toolkit Version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and the steps to reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log Console Output (Optional)
+      description: Copy relevant lines from Log Console inside AGY Toolkit (remove any personal emails first).
+      render: text
