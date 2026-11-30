@@ -112,7 +112,7 @@ pub fn path_directories() -> Vec<PathBuf> {
 
 pub fn default_cli_path() -> Option<PathBuf> {
     if cfg!(windows) {
-        Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("agy/bin/agy.exe"))
+        Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("agy").join("bin").join("agy.exe"))
     } else {
         Some(home()?.join(".local/bin/agy"))
     }
@@ -329,7 +329,7 @@ fn desktop_locations() -> Vec<PathBuf> {
     }
     if let Some(home) = home() {
         roots.push(home.join("Apps"));
-        roots.push(home.join("scoop/apps"));
+        roots.push(home.join("scoop").join("apps"));
     }
     roots.push(PathBuf::from(r"C:\Tools"));
     let mut locations: Vec<_> = roots.into_iter().flat_map(|root| {

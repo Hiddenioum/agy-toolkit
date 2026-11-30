@@ -11,6 +11,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -65,6 +66,8 @@ pub struct AppUpdateInfo {
     pub update_available: bool,
     pub mandatory: bool,
     pub can_self_install: bool,
+    pub ready_to_install: bool,
+    pub requires_password: bool,
     pub install_kind: InstallKind,
     pub notes: String,
     pub published_at: Option<String>,
@@ -111,9 +114,47 @@ struct CachedCheck {
     manifest: Option<ReleaseManifest>,
 }
 
+struct PendingExitUpdate {
+    kind: InstallKind,
+    package_path: PathBuf,
+}
+
+static RESTART_UPDATE_TRIGGERED: AtomicBool = AtomicBool::new(false);
+static EXIT_HOOK_APPLIED: AtomicBool = AtomicBool::new(false);
+
 fn check_cache() -> &'static Mutex<Option<CachedCheck>> {
     static CACHE: OnceLock<Mutex<Option<CachedCheck>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn prepare_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn pending_exit_update() -> &'static Mutex<Option<PendingExitUpdate>> {
+    static PENDING: OnceLock<Mutex<Option<PendingExitUpdate>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(None))
+}
+
+pub fn install_kind_requires_password(kind: InstallKind) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        match kind {
+            InstallKind::LinuxDeb | InstallKind::LinuxRpm => {
+                !crate::installs::privilege::is_dir_writable(Path::new("/usr/bin"))
+            }
+            InstallKind::LinuxAppImage => std::env::var_os("APPIMAGE")
+                .map(PathBuf::from)
+                .is_some_and(|p| !crate::installs::privilege::can_unlink_or_replace_in_parent(&p)),
+            _ => false,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = kind;
+        false
+    }
 }
 
 pub fn current_version() -> &'static str {
@@ -332,6 +373,8 @@ pub fn evaluate_manifest(
         update_available,
         mandatory,
         can_self_install,
+        ready_to_install: false,
+        requires_password: install_kind_requires_password(kind),
         install_kind: kind,
         notes: manifest.notes.clone().unwrap_or_default().trim().to_owned(),
         published_at: manifest.published_at.clone(),
@@ -453,7 +496,7 @@ pub fn check_for_updates(force: bool) -> Result<AppUpdateInfo, String> {
     let cur = current_version();
     let fetched = fetch_latest_manifest()?;
 
-    let info = match fetched {
+    let mut info = match fetched {
         Some(ref manifest) => evaluate_manifest(cur, kind, manifest)?,
         None => AppUpdateInfo {
             current_version: cur.to_owned(),
@@ -461,12 +504,18 @@ pub fn check_for_updates(force: bool) -> Result<AppUpdateInfo, String> {
             update_available: false,
             mandatory: false,
             can_self_install: false,
+            ready_to_install: false,
+            requires_password: install_kind_requires_password(kind),
             install_kind: kind,
             notes: String::new(),
             published_at: None,
             release_url: GITHUB_RELEASES_URL.to_owned(),
         },
     };
+
+    if info.update_available && pending_exit_update().lock().ok().is_some_and(|g| g.is_some()) {
+        info.ready_to_install = true;
+    }
 
     if let Ok(mut guard) = check_cache().lock() {
         *guard = Some(CachedCheck {
@@ -779,6 +828,116 @@ fn download_and_verify_asset(
     Err(last_err)
 }
 
+fn prune_old_cached_updates(updates_dir: &Path, keep_file: &Path) {
+    let keep_name = keep_file.file_name();
+    let Ok(entries) = fs::read_dir(updates_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if Some(entry.file_name().as_os_str()) != keep_name {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+pub fn prepare_update(app: &AppHandle) -> Result<AppUpdateInfo, String> {
+    let _serial = prepare_lock()
+        .lock()
+        .map_err(|_| "Update staging lock poisoned.".to_owned())?;
+
+    let kind = detect_install_kind();
+    let manifest = {
+        let cached = check_cache()
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|c| c.manifest.clone()));
+        match cached {
+            Some(m) => Some(m),
+            None => fetch_latest_manifest()?,
+        }
+    };
+
+    let Some(manifest) = manifest else {
+        return check_for_updates(false);
+    };
+
+    let mut info = evaluate_manifest(current_version(), kind, &manifest)?;
+    if !info.update_available || !info.can_self_install {
+        return Ok(info);
+    }
+
+    let (platform_key, asset) = select_platform_asset(&manifest, kind)
+        .ok_or("No compatible installer asset was found in the release manifest.")?;
+    let cache_dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+
+    let _guard = UpdateProgressGuard(app.clone());
+    let package_path =
+        download_and_verify_asset(app, &manifest.version, platform_key, asset, &cache_dir)?;
+    if let Some(parent) = package_path.parent() {
+        prune_old_cached_updates(parent, &package_path);
+    }
+
+    info.ready_to_install = true;
+    if !info.requires_password {
+        if let Ok(mut guard) = pending_exit_update().lock() {
+            *guard = Some(PendingExitUpdate {
+                kind,
+                package_path: package_path.clone(),
+            });
+        }
+    }
+    if let Ok(mut guard) = check_cache().lock() {
+        *guard = Some(CachedCheck {
+            at: Instant::now(),
+            info: info.clone(),
+            manifest: Some(manifest),
+        });
+    }
+
+    let _ = app.emit("app-update-ready", &info);
+    Ok(info)
+}
+
+pub fn apply_staged_update_on_exit() {
+    if RESTART_UPDATE_TRIGGERED.load(Ordering::SeqCst) {
+        return;
+    }
+    if EXIT_HOOK_APPLIED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    let pending = pending_exit_update().lock().ok().and_then(|mut g| g.take());
+    let Some(pending) = pending else {
+        return;
+    };
+    if !pending.package_path.is_file() {
+        return;
+    }
+
+    #[cfg(windows)]
+    if pending.kind == InstallKind::WindowsNsis {
+        let _ = spawn_windows_nsis_helper(&pending.package_path, false);
+    }
+
+    #[cfg(target_os = "linux")]
+    if pending.kind == InstallKind::LinuxAppImage {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(appimage) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
+            if crate::installs::privilege::can_unlink_or_replace_in_parent(&appimage) {
+                let staged = appimage.with_extension("AppImage.new");
+                if fs::copy(&pending.package_path, &staged).is_ok() {
+                    let _ = fs::set_permissions(&staged, fs::Permissions::from_mode(0o755));
+                    if fs::rename(&staged, &appimage).is_ok() {
+                        let _ = fs::remove_file(&pending.package_path);
+                    } else {
+                        let _ = fs::remove_file(&staged);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn install_update(app: &AppHandle, sudo_password: Option<&str>) -> Result<(), String> {
     let _guard = UpdateProgressGuard(app.clone());
     let kind = detect_install_kind();
@@ -853,27 +1012,39 @@ pub fn install_update(app: &AppHandle, sudo_password: Option<&str>) -> Result<()
         false,
     );
 
+    RESTART_UPDATE_TRIGGERED.store(true, Ordering::SeqCst);
+    if let Ok(mut guard) = pending_exit_update().lock() {
+        *guard = None;
+    }
+
     #[cfg(windows)]
     {
-        apply_windows_nsis_and_restart(app, &package_path)?;
+        if let Err(err) = apply_windows_nsis_and_restart(app, &package_path) {
+            RESTART_UPDATE_TRIGGERED.store(false, Ordering::SeqCst);
+            return Err(err);
+        }
         return Ok(());
     }
 
     #[cfg(target_os = "linux")]
     {
-        apply_linux_and_restart(app, kind, &package_path, linux_auth, sudo_password)?;
+        if let Err(err) = apply_linux_and_restart(app, kind, &package_path, linux_auth, sudo_password) {
+            RESTART_UPDATE_TRIGGERED.store(false, Ordering::SeqCst);
+            return Err(err);
+        }
         return Ok(());
     }
 
     #[cfg(not(any(windows, target_os = "linux")))]
     {
+        RESTART_UPDATE_TRIGGERED.store(false, Ordering::SeqCst);
         let _ = package_path;
         Err("Automatic update installation is not supported on this OS.".into())
     }
 }
 
 #[cfg(windows)]
-fn apply_windows_nsis_and_restart(app: &AppHandle, installer_path: &Path) -> Result<(), String> {
+fn spawn_windows_nsis_helper(installer_path: &Path, relaunch: bool) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -892,7 +1063,7 @@ fn apply_windows_nsis_and_restart(app: &AppHandle, installer_path: &Path) -> Res
         "-ArgumentList @('/S', \"/D=$($env:AGY_UPDATER_DIR)\") -Wait -PassThru; ",
         "if ($setup.ExitCode -eq 0) { ",
         "Remove-Item -LiteralPath $env:AGY_UPDATER_INSTALLER -Force -ErrorAction SilentlyContinue; ",
-        "Start-Process -FilePath $env:AGY_UPDATER_EXE ",
+        "if ($env:AGY_UPDATER_RELAUNCH -eq '1') { Start-Process -FilePath $env:AGY_UPDATER_EXE } ",
         "}"
     );
 
@@ -911,12 +1082,18 @@ fn apply_windows_nsis_and_restart(app: &AppHandle, installer_path: &Path) -> Res
         .env("AGY_UPDATER_INSTALLER", installer_path)
         .env("AGY_UPDATER_DIR", install_dir)
         .env("AGY_UPDATER_EXE", &current_exe)
+        .env("AGY_UPDATER_RELAUNCH", if relaunch { "1" } else { "0" })
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Could not launch Windows update helper: {e}"))?;
+    Ok(())
+}
 
+#[cfg(windows)]
+fn apply_windows_nsis_and_restart(app: &AppHandle, installer_path: &Path) -> Result<(), String> {
+    spawn_windows_nsis_helper(installer_path, true)?;
     app.exit(0);
     Ok(())
 }

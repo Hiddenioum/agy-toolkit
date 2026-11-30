@@ -595,10 +595,20 @@ async fn check_app_update(force: Option<bool>) -> Result<updater::AppUpdateInfo,
 }
 
 #[tauri::command]
+async fn prepare_app_update(app: tauri::AppHandle) -> Result<updater::AppUpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || updater::prepare_update(&app))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn install_app_update(
     app: tauri::AppHandle,
     sudo_password: Option<String>,
 ) -> Result<(), String> {
+    if let Some(tracker) = app.try_state::<Arc<WindowTracker>>() {
+        tracker.flush_now();
+    }
     tauri::async_runtime::spawn_blocking(move || {
         updater::install_update(&app, sudo_password.as_deref())
     })
@@ -611,6 +621,7 @@ fn quit_application(app: tauri::AppHandle) {
     if let Some(tracker) = app.try_state::<Arc<WindowTracker>>() {
         tracker.flush_now();
     }
+    updater::apply_staged_update_on_exit();
     app.exit(0);
 }
 
@@ -758,6 +769,9 @@ pub fn run() {
                     if let Some(tracker) = window.app_handle().try_state::<Arc<WindowTracker>>() {
                         tracker.flush_now();
                     }
+                    if matches!(event, tauri::WindowEvent::Destroyed) {
+                        updater::apply_staged_update_on_exit();
+                    }
                 }
                 _ => {}
             }
@@ -790,11 +804,20 @@ pub fn run() {
             is_window_maximized,
             app_about_info,
             check_app_update,
+            prepare_app_update,
             install_app_update,
             quit_application,
         ])
-        .run(tauri::generate_context!())
-        .expect("start AGY Toolkit");
+        .build(tauri::generate_context!())
+        .expect("build AGY Toolkit")
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(tracker) = app_handle.try_state::<Arc<WindowTracker>>() {
+                    tracker.flush_now();
+                }
+                updater::apply_staged_update_on_exit();
+            }
+        });
 }
 
 #[cfg(test)]

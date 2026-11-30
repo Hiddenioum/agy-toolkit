@@ -26,6 +26,7 @@ import {
   checkAppUpdates,
   initSystem,
   openAppUpdateModal,
+  quickRestartForUpdate,
   renderAboutPanel,
   renderSettingsPanel,
 } from './system.js';
@@ -621,6 +622,8 @@ root.addEventListener('click', event => {
     void refreshInstallations(ctx);
   } else if (action?.dataset.action === 'check-app-update') {
     void checkAppUpdates(ctx, { manual: true });
+  } else if (action?.dataset.action === 'quick-restart-update') {
+    void quickRestartForUpdate(ctx);
   } else if (action?.dataset.action === 'trigger-app-update') {
     if (state.appUpdate?.updateAvailable) {
       openAppUpdateModal(ctx, state.appUpdate);

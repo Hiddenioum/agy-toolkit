@@ -327,6 +327,175 @@ pub fn manage_extension(app: &tauri::AppHandle, action: ExtensionAction) -> Resu
     Ok(success.into())
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn resolve_windows_vscode_cli_js(root: &Path, cmd_script_name: &str) -> Option<PathBuf> {
+    let cmd_file = root.join("bin").join(cmd_script_name);
+    if let Ok(script) = std::fs::read_to_string(&cmd_file) {
+        for marker in ["%~dp0..\\", "%~dp0../"] {
+            let mut rest = script.as_str();
+            while let Some((_, after)) = rest.split_once(marker) {
+                let end = after.find(['"', '\r', '\n']).unwrap_or(after.len());
+                let rel_raw = after[..end].trim();
+                if rel_raw.to_ascii_lowercase().ends_with("cli.js") {
+                    let mut candidate = root.to_path_buf();
+                    for part in rel_raw.split(['\\', '/']).filter(|s| !s.is_empty()) {
+                        candidate.push(part);
+                    }
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+                rest = &after[end..];
+            }
+        }
+    }
+
+    let direct = root.join("resources").join("app").join("out").join("cli.js");
+    if direct.is_file() {
+        return Some(direct);
+    }
+
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut versioned: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let sub = entry.path();
+            if !sub.is_dir() {
+                return None;
+            }
+            let cli = sub.join("resources").join("app").join("out").join("cli.js");
+            if !cli.is_file() {
+                return None;
+            }
+            let mtime = cli
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            Some((mtime, cli))
+        })
+        .collect();
+    versioned.sort_by(|a, b| b.0.cmp(&a.0));
+    versioned.into_iter().next().map(|(_, p)| p)
+}
+
+#[cfg(windows)]
+fn collect_windows_vscode_roots(insiders_first: bool, path_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    use winreg::enums::{
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
+    };
+    use winreg::RegKey;
+
+    let mut roots = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !p.as_os_str().is_empty() && !roots.contains(&p) {
+            roots.push(p);
+        }
+    };
+
+    let folder_names: &[&str] = if insiders_first {
+        &["Microsoft VS Code Insiders", "Microsoft VS Code"]
+    } else {
+        &["Microsoft VS Code", "Microsoft VS Code Insiders"]
+    };
+
+    for variable in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(directory) = std::env::var_os(variable) {
+            let mut base = PathBuf::from(directory);
+            if variable == "LOCALAPPDATA" {
+                base.push("Programs");
+            }
+            for folder in folder_names {
+                push_unique(base.join(folder));
+            }
+        }
+    }
+
+    if let Some(home) = user_home_dir() {
+        let scoop = home.join("scoop").join("apps");
+        let scoop_names: &[&str] = if insiders_first {
+            &["vscode-insiders", "vscode"]
+        } else {
+            &["vscode", "vscode-insiders"]
+        };
+        for pkg in scoop_names {
+            push_unique(scoop.join(pkg).join("current"));
+        }
+    }
+
+    for dir in path_dirs {
+        for anc in dir.ancestors().take(3) {
+            push_unique(anc.to_path_buf());
+        }
+    }
+
+    let app_path_exes: &[&str] = if insiders_first {
+        &["Code - Insiders.exe", "Code.exe"]
+    } else {
+        &["Code.exe", "Code - Insiders.exe"]
+    };
+
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
+            let predef = RegKey::predef(hive);
+            let flags = KEY_READ | view;
+            for exe in app_path_exes {
+                if let Ok(sub) = predef.open_subkey_with_flags(
+                    format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}"),
+                    flags,
+                ) {
+                    if let Ok(val) = sub.get_value::<String, _>("") {
+                        let clean = PathBuf::from(val.trim().trim_matches('"'));
+                        if let Some(parent) = clean.parent() {
+                            push_unique(parent.to_path_buf());
+                        }
+                    }
+                    if let Ok(p) = sub.get_value::<String, _>("Path") {
+                        push_unique(PathBuf::from(p.trim().trim_matches('"')));
+                    }
+                }
+            }
+            let Ok(uninst) = predef.open_subkey_with_flags(
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                flags,
+            ) else {
+                continue;
+            };
+            for key_name in uninst.enum_keys().flatten() {
+                let Ok(entry) = uninst.open_subkey_with_flags(&key_name, flags) else {
+                    continue;
+                };
+                let Ok(display) = entry.get_value::<String, _>("DisplayName") else {
+                    continue;
+                };
+                if !display
+                    .to_ascii_lowercase()
+                    .contains("visual studio code")
+                {
+                    continue;
+                }
+                if let Ok(loc) = entry.get_value::<String, _>("InstallLocation") {
+                    push_unique(PathBuf::from(loc.trim().trim_matches('"')));
+                }
+                if let Ok(icon) = entry.get_value::<String, _>("DisplayIcon") {
+                    let clean = icon
+                        .trim()
+                        .trim_matches('"')
+                        .split(',')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .trim_matches('"');
+                    if let Some(parent) = Path::new(clean).parent() {
+                        push_unique(parent.to_path_buf());
+                    }
+                }
+            }
+        }
+    }
+
+    roots
+}
+
 fn vscode_command() -> Result<Command, String> {
     let paths = discovery::path_directories();
     #[cfg(unix)]
@@ -340,31 +509,40 @@ fn vscode_command() -> Result<Command, String> {
     }
     #[cfg(windows)]
     {
-        let mut roots: Vec<_> = paths
-            .iter()
-            .flat_map(|path| path.ancestors().take(2))
-            .map(Path::to_owned)
-            .collect();
-        for variable in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
-            if let Some(directory) = std::env::var_os(variable) {
-                let mut root = PathBuf::from(directory);
-                if variable == "LOCALAPPDATA" {
-                    root.push("Programs");
-                }
-                roots.push(root.join("Microsoft VS Code"));
-                roots.push(root.join("Microsoft VS Code Insiders"));
-            }
-        }
-        for root in roots {
-            for (exe, cli_rel) in [
-                ("Code.exe", "resources/app/out/cli.js"),
-                ("Code - Insiders.exe", "resources/app/out/cli.js"),
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let roots = collect_windows_vscode_roots(false, &paths);
+        for root in &roots {
+            for (exe, cmd_script) in [
+                ("Code.exe", "code.cmd"),
+                ("Code - Insiders.exe", "code-insiders.cmd"),
             ] {
                 let binary = root.join(exe);
-                let cli = root.join(cli_rel);
-                if binary.is_file() && cli.is_file() {
+                if !binary.is_file() {
+                    continue;
+                }
+                if let Some(cli) = resolve_windows_vscode_cli_js(root, cmd_script) {
                     let mut command = Command::new(binary);
-                    command.env("ELECTRON_RUN_AS_NODE", "1").arg(cli);
+                    command
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .env_remove("VSCODE_DEV")
+                        .env("ELECTRON_RUN_AS_NODE", "1")
+                        .arg(cli);
+                    return Ok(command);
+                }
+            }
+        }
+
+        for script_name in ["code.cmd", "code-insiders.cmd"] {
+            for dir in &paths {
+                let script = dir.join(script_name);
+                if script.is_file() {
+                    let mut command = Command::new("cmd.exe");
+                    command
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .args(["/d", "/s", "/c"])
+                        .arg(script);
                     return Ok(command);
                 }
             }
@@ -790,36 +968,13 @@ fn find_vscode_executable(insiders: bool) -> Option<PathBuf> {
         let exe_names: &[&str] = if insiders {
             &["Code - Insiders.exe", "Code.exe"]
         } else {
-            &["Code.exe"]
+            &["Code.exe", "Code - Insiders.exe"]
         };
-        let folder_names: &[&str] = if insiders {
-            &["Microsoft VS Code Insiders", "Microsoft VS Code"]
-        } else {
-            &["Microsoft VS Code"]
-        };
-        for variable in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
-            if let Some(directory) = std::env::var_os(variable) {
-                let mut root = PathBuf::from(directory);
-                if variable == "LOCALAPPDATA" {
-                    root.push("Programs");
-                }
-                for folder in folder_names {
-                    for exe in exe_names {
-                        let candidate = root.join(folder).join(exe);
-                        if candidate.is_file() {
-                            return Some(candidate);
-                        }
-                    }
-                }
-            }
-        }
-        for dir in paths {
-            for anc in dir.ancestors().take(2) {
-                for exe in exe_names {
-                    let candidate = anc.join(exe);
-                    if candidate.is_file() {
-                        return Some(candidate);
-                    }
+        for root in collect_windows_vscode_roots(insiders, &paths) {
+            for exe in exe_names {
+                let candidate = root.join(exe);
+                if candidate.is_file() {
+                    return Some(candidate);
                 }
             }
         }
@@ -1071,4 +1226,52 @@ fn launch_verified(mut command: Command, label: &str) -> Result<(), String> {
         let _ = child.wait();
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn resolves_both_legacy_and_commit_versioned_windows_vscode_cli_layouts() {
+        let _ = resolve_windows_vscode_cli_js(Path::new("/nonexistent"), "code.cmd");
+
+        // 1. Legacy flat layout: <root>/resources/app/out/cli.js
+        let legacy = tempfile::tempdir().unwrap();
+        let legacy_cli = legacy.path().join("resources/app/out/cli.js");
+        fs::create_dir_all(legacy_cli.parent().unwrap()).unwrap();
+        fs::write(&legacy_cli, "// cli").unwrap();
+        assert_eq!(
+            resolve_windows_vscode_cli_js(legacy.path(), "code.cmd"),
+            Some(legacy_cli)
+        );
+
+        // 2. Modern versioned layout with bin/code.cmd pointing to active 10-char commit folder
+        let modern = tempfile::tempdir().unwrap();
+        let old_cli = modern.path().join("1111111111/resources/app/out/cli.js");
+        let active_cli = modern.path().join("ddc367ed5c/resources/app/out/cli.js");
+        fs::create_dir_all(old_cli.parent().unwrap()).unwrap();
+        fs::create_dir_all(active_cli.parent().unwrap()).unwrap();
+        fs::write(&old_cli, "// old").unwrap();
+        fs::write(&active_cli, "// active").unwrap();
+        fs::create_dir_all(modern.path().join("bin")).unwrap();
+        fs::write(
+            modern.path().join("bin/code.cmd"),
+            "@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n\"%~dp0..\\Code.exe\" \"%~dp0..\\ddc367ed5c\\resources\\app\\out\\cli.js\" %*\r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_windows_vscode_cli_js(modern.path(), "code.cmd"),
+            Some(active_cli.clone())
+        );
+
+        // 3. Modern versioned layout fallback without bin/code.cmd
+        fs::remove_file(modern.path().join("bin/code.cmd")).unwrap();
+        fs::remove_dir_all(modern.path().join("1111111111")).unwrap();
+        assert_eq!(
+            resolve_windows_vscode_cli_js(modern.path(), "code.cmd"),
+            Some(active_cli)
+        );
+    }
 }

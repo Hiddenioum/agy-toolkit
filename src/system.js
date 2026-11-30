@@ -1,3 +1,5 @@
+import { promptPasswordModal } from './dialog.js';
+
 const THEME_STORAGE_KEY = 'agy.theme';
 export const APP_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
@@ -5,9 +7,9 @@ const ELEVATION_REQUIRED_PREFIX = 'ELEVATION_REQUIRED:';
 const ELEVATION_INVALID_PREFIX = 'ELEVATION_INVALID_PASSWORD:';
 
 let mediaQuery = null;
-let promptedVersionThisSession = null;
 let updateModalOpen = false;
 let updateInstalling = false;
+let stagingInFlight = false;
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -81,6 +83,11 @@ export function renderAboutPanel(ctx) {
   let statusBadge = '';
   if (checking) {
     statusBadge = '<span class="version-badge">Checking…</span>';
+  } else if (hasNew && upd.readyToInstall) {
+    const toneClass = upd.mandatory ? 'is-mandatory' : '';
+    statusBadge = `<span class="update-badge ${toneClass}">${ctx.icon('arrow-up')}v${escapeHtml(upd.latestVersion)} ready</span>`;
+  } else if (hasNew && stagingInFlight) {
+    statusBadge = `<span class="version-badge">Downloading v${escapeHtml(upd.latestVersion)}…</span>`;
   } else if (hasNew) {
     const toneClass = upd.mandatory ? 'is-mandatory' : '';
     statusBadge = `<span class="update-badge ${toneClass}">${ctx.icon('arrow-up')}v${escapeHtml(upd.latestVersion)} ${upd.mandatory ? 'required' : 'available'}</span>`;
@@ -88,9 +95,17 @@ export function renderAboutPanel(ctx) {
     statusBadge = `<span class="about-uptodate-badge">${ctx.icon('check')}Up to date</span>`;
   }
 
-  const primaryUpdateBtn = hasNew
-    ? `<button type="button" class="action primary" data-action="trigger-app-update" ${updateInstalling ? 'disabled' : ''}>Update &amp; Restart</button>`
-    : `<button type="button" class="action" data-action="check-app-update" ${checking ? 'disabled' : ''}>${checking ? 'Checking…' : 'Check for Updates'}</button>`;
+  let primaryUpdateBtn = '';
+  if (hasNew) {
+    if (stagingInFlight && !upd.readyToInstall) {
+      primaryUpdateBtn = `<button type="button" class="action primary" disabled>Downloading…</button>`;
+    } else {
+      const label = upd.canSelfInstall ? 'Restart to Update' : 'Download Release';
+      primaryUpdateBtn = `<button type="button" class="action primary" data-action="quick-restart-update" ${updateInstalling ? 'disabled' : ''}>${updateInstalling ? 'Restarting…' : label}</button>`;
+    }
+  } else {
+    primaryUpdateBtn = `<button type="button" class="action" data-action="check-app-update" ${checking ? 'disabled' : ''}>${checking ? 'Checking…' : 'Check for Updates'}</button>`;
+  }
 
   panel.innerHTML = `
     <div class="about-hero-card">
@@ -199,10 +214,99 @@ export function renderSettingsPanel(ctx) {
 
 function syncUpdateDot(ctx) {
   const dot = ctx.get('about-update-dot');
-  if (!dot) return;
-  const hasNew = Boolean(ctx.state.appUpdate?.updateAvailable);
-  dot.hidden = !hasNew;
-  dot.classList.toggle('is-mandatory', Boolean(ctx.state.appUpdate?.mandatory));
+  const quickBtn = ctx.get('activity-update-btn');
+  const upd = ctx.state.appUpdate;
+  const hasNew = Boolean(upd?.updateAvailable);
+  const showQuick = hasNew && (Boolean(upd?.readyToInstall) || !upd?.canSelfInstall);
+
+  if (quickBtn) {
+    quickBtn.hidden = !showQuick;
+    quickBtn.disabled = updateInstalling;
+    if (showQuick) {
+      const tip = !upd.canSelfInstall
+        ? `Download AGY Toolkit v${upd.latestVersion}`
+        : upd.requiresPassword
+          ? `Install update v${upd.latestVersion} & restart`
+          : `Restart to update (v${upd.latestVersion})`;
+      quickBtn.dataset.tooltip = tip;
+      quickBtn.setAttribute('aria-label', tip);
+    }
+  }
+
+  if (dot) {
+    dot.hidden = !(hasNew && !showQuick && upd?.mandatory);
+    dot.classList.toggle('is-mandatory', Boolean(upd?.mandatory));
+  }
+}
+
+async function stageUpdateInBackground(ctx) {
+  const upd = ctx.state.appUpdate;
+  if (!upd?.updateAvailable || !upd?.canSelfInstall || upd?.readyToInstall || stagingInFlight) {
+    return;
+  }
+  stagingInFlight = true;
+  if (ctx.state.active === 'about') renderAboutPanel(ctx);
+  try {
+    const readyInfo = await ctx.invoke('prepare_app_update');
+    ctx.state.appUpdate = readyInfo;
+  } catch {
+    // Silent retry on next scheduled check or manual click
+  } finally {
+    stagingInFlight = false;
+    syncUpdateDot(ctx);
+    if (ctx.state.active === 'about') renderAboutPanel(ctx);
+  }
+}
+
+export async function quickRestartForUpdate(ctx) {
+  const info = ctx.state.appUpdate;
+  if (!info?.updateAvailable || updateInstalling) return;
+  if (info.mandatory && !updateModalOpen) {
+    openAppUpdateModal(ctx, info);
+    return;
+  }
+  if (!info.canSelfInstall) {
+    await ctx.invoke('open_verification_url', { url: info.releaseUrl }).catch(() => {});
+    return;
+  }
+
+  updateInstalling = true;
+  syncUpdateDot(ctx);
+  if (ctx.state.active === 'about') renderAboutPanel(ctx);
+
+  try {
+    await ctx.invoke('install_app_update', { sudoPassword: null });
+  } catch (rawErr) {
+    updateInstalling = false;
+    syncUpdateDot(ctx);
+    if (ctx.state.active === 'about') renderAboutPanel(ctx);
+
+    const msg = String(rawErr ?? '');
+    if (msg.startsWith(ELEVATION_REQUIRED_PREFIX) || msg.startsWith(ELEVATION_INVALID_PREFIX)) {
+      const promptMsg = msg.replace(ELEVATION_REQUIRED_PREFIX, '').replace(ELEVATION_INVALID_PREFIX, '').trim()
+        || 'Administrator privileges are required to install the AGY Toolkit update.';
+      await promptPasswordModal(ctx, {
+        title: `Update AGY Toolkit to v${info.latestVersion}`,
+        message: promptMsg,
+        confirmLabel: 'Update & Restart',
+        onSubmit: async password => {
+          updateInstalling = true;
+          syncUpdateDot(ctx);
+          try {
+            await ctx.invoke('install_app_update', { sudoPassword: password });
+          } catch (innerErr) {
+            updateInstalling = false;
+            syncUpdateDot(ctx);
+            throw innerErr;
+          }
+        },
+      });
+      return;
+    }
+
+    ctx.showTerminal(true);
+    ctx.log('App update failed: ' + msg, 'error');
+  }
 }
 
 function updateModalProgressDom(ctx, payload) {
@@ -443,15 +547,17 @@ export async function checkAppUpdates(ctx, { manual = false } = {}) {
     if (ctx.state.active === 'about') renderAboutPanel(ctx);
 
     if (info.updateAvailable) {
-      const shouldAutoShow = info.mandatory
-        || manual
-        || promptedVersionThisSession !== info.latestVersion;
-      if (shouldAutoShow && !updateModalOpen) {
-        promptedVersionThisSession = info.latestVersion;
+      if (info.mandatory && !updateModalOpen) {
         openAppUpdateModal(ctx, info);
       }
+      void stageUpdateInBackground(ctx);
       if (manual) {
-        ctx.log(`AGY Toolkit v${info.latestVersion} is available.`, info.mandatory ? 'warn' : 'ok');
+        ctx.log(
+          info.readyToInstall
+            ? `AGY Toolkit v${info.latestVersion} is ready — click Restart to Update.`
+            : `Downloading AGY Toolkit v${info.latestVersion} in the background…`,
+          info.mandatory ? 'warn' : 'ok',
+        );
       }
     } else if (manual) {
       ctx.log(`AGY Toolkit v${info.currentVersion} is up to date.`, 'ok');
@@ -482,6 +588,13 @@ export async function initSystem(ctx) {
   if (window.__TAURI__?.event?.listen) {
     window.__TAURI__.event.listen('app-update-progress', event => {
       updateModalProgressDom(ctx, event?.payload);
+    });
+    window.__TAURI__.event.listen('app-update-ready', event => {
+      if (event?.payload) {
+        ctx.state.appUpdate = event.payload;
+        syncUpdateDot(ctx);
+        if (ctx.state.active === 'about') renderAboutPanel(ctx);
+      }
     });
   }
 

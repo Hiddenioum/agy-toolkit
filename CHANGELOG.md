@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.2] - 2026-11-30
+
+### Changed
+
+- Replaced optional update popups with silent background update downloads, a one-click **Restart to update** button in the activity bar, and automatic update installation on exit for Windows and AppImage builds.
+- Unified **Proxy** setting descriptions across all targets.
+
+### Fixed
+
+- Resolved `"VS Code was not found on this system"` on Windows for newer VS Code builds using commit-versioned `<commit>\resources\app\out\cli.js` directories, custom Registry install paths, and Scoop installations.
+- Normalized Windows default CLI path separators (`\`).
+
 ## [0.1.1] - 2026-11-30
 
 ### Fixed

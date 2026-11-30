@@ -181,13 +181,11 @@ export function renderProgramPanel(ctx, product) {
   const proxy = proxyFor(state, active);
   const proxyChecked = isInstalled && supportsProxy && proxy.enabled === true;
   const proxyLabel = proxyChecked ? 'On' : 'Off';
-  const proxyDesc = !supportsProxy && isInstalled
-    ? 'Open the Antigravity extension once in VS Code to initialize ~/.gemini/bin/agy first'
+  const proxyDesc = active === 'ide'
+    ? 'Route traffic through a local HTTP or SOCKS5 proxy (synced with VS Code Extension)'
     : active === 'extension'
-      ? 'Route Antigravity engine (~/.gemini/bin/agy) through proxy without proxying VS Code'
-      : active === 'ide'
-        ? 'Route Antigravity IDE and shared engine through proxy (synced with VS Code Extension)'
-        : 'Route traffic through a local HTTP or SOCKS5 proxy';
+      ? 'Route traffic through a local HTTP or SOCKS5 proxy (synced with Antigravity IDE)'
+      : 'Route traffic through a local HTTP or SOCKS5 proxy';
 
   let badgesHtml = '';
   if (isInstalled) {
