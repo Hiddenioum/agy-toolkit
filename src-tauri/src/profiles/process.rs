@@ -191,10 +191,13 @@ pub fn running_session_apps() -> Vec<String> {
     let mut unique = std::collections::BTreeSet::new();
     for image in scan_windows_image_names() {
         match image.as_str() {
-            "Antigravity.exe" => {
+            "Antigravity.exe" | "Antigravity.real.exe" => {
                 unique.insert(SessionApp::Antigravity);
             }
-            "Antigravity IDE.exe" | "antigravity-ide.exe" => {
+            "Antigravity IDE.exe"
+            | "Antigravity IDE.real.exe"
+            | "antigravity-ide.exe"
+            | "antigravity-ide.real.exe" => {
                 unique.insert(SessionApp::AntigravityIde);
             }
             "Code.exe" => {
@@ -290,8 +293,11 @@ where
 
         for image in [
             "Antigravity.exe",
+            "Antigravity.real.exe",
             "Antigravity IDE.exe",
+            "Antigravity IDE.real.exe",
             "antigravity-ide.exe",
+            "antigravity-ide.real.exe",
             "Code.exe",
             "Code - Insiders.exe",
         ] {
@@ -323,7 +329,14 @@ where
         on_log(&format!("{list} closed cleanly."), "ok");
     }
 
-    for daemon in ["agy.exe", "language_server_windows_x64.exe", "language_server.exe"] {
+    for daemon in [
+        "agy.exe",
+        "agy.real.exe",
+        "language_server_windows_x64.exe",
+        "language_server_windows_x64.real.exe",
+        "language_server.exe",
+        "language_server.real.exe",
+    ] {
         let _ = Command::new("taskkill.exe")
             .creation_flags(0x0800_0000)
             .args(["/IM", daemon])

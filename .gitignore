@@ -1,4 +1,5 @@
 /src-tauri/target/
+/src-tauri/proxy-shim/target/
 /src-tauri/gen/
 /src-tauri/tauri.ci-win.json
 /artifacts/

@@ -85,7 +85,9 @@ jobs:
           node --check src/system.js
 
       - name: Test Rust
-        run: cargo +stable test --locked --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }}
+        run: |
+          cargo +stable test --locked --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }}
+          cargo +stable test --locked --manifest-path src-tauri/proxy-shim/Cargo.toml --target ${{ matrix.target }}
 
       - name: Build Windows proxy shim and write CI bundle config
         if: runner.os == 'Windows'
@@ -101,7 +103,7 @@ jobs:
           target = os.environ['TARGET']
           subprocess.run(
               ['cargo', '+stable', 'build', '--release', '--locked',
-               '--manifest-path', 'src-tauri/Cargo.toml',
+               '--manifest-path', 'src-tauri/proxy-shim/Cargo.toml',
                '--target', target, '--bin', 'agy-proxy-shim'],
               check=True,
           )
@@ -206,6 +208,12 @@ jobs:
             $installations = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json -NoEnumerate
             if ($installations -isnot [array]) {
               throw 'Installation scan did not return a JSON array'
+            }
+
+            $shimSmokeDir = Join-Path $env:RUNNER_TEMP 'agy-toolkit-shim-smoke'
+            $shimSmoke = Start-Process -FilePath $binary -ArgumentList '--smoke-test-win-shim', $shimSmokeDir -Wait -PassThru
+            if ($shimSmoke.ExitCode -ne 0) {
+              throw "Windows proxy shim icon/subsystem smoke test failed with exit code $($shimSmoke.ExitCode)"
             }
 
             $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP 'agy-toolkit-smoke-webview'

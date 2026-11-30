@@ -1,6 +1,6 @@
 [package]
 name = "agy-toolkit"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 authors = ["Hiddenioum"]
 description = "Desktop manager for Antigravity installations, patches, and accounts"
@@ -17,10 +17,6 @@ path = "src/lib.rs"
 [[bin]]
 name = "agy-toolkit"
 path = "src/main.rs"
-
-[[bin]]
-name = "agy-proxy-shim"
-path = "src/bin/agy_proxy_shim.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -43,5 +39,5 @@ zip = { version = "2.6", default-features = false, features = ["deflate"] }
 dbus = "0.9"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_LibraryLoader", "Win32_UI_Shell"] }
 winreg = "0.56"

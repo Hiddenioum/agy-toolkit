@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1] - 2026-11-30
+
+### Fixed
+
+- Preserved original **Antigravity** and **Antigravity IDE** icons and version metadata on Windows when enabling the **Proxy** patch instead of showing the AGY Toolkit icon.
+- Eliminated the transient console window on Windows when launching proxy-wrapped desktop apps from shortcuts, and automatically upgraded existing `v0.1.0` Windows proxy wrappers in place.
+- Suppressed background console window flashes during Windows CLI version and setup checks, and improved running-process detection for proxy-wrapped `.real.exe` binaries during account switches.
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

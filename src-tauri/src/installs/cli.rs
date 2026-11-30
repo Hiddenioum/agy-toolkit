@@ -163,7 +163,13 @@ fn stage_verified_cli_binary(
         emit_progress(app, Target::Cli, "Extracting CLI binary…", Some(96), None, None, None);
         let extract_dir = work_dir.join("extract");
         fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
-        let out = Command::new("tar")
+        let mut cmd = Command::new("tar");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let out = cmd
             .args(["-xzf"])
             .arg(&payload)
             .arg("-C")
@@ -306,7 +312,13 @@ pub fn install_cli(
     )?;
 
     // Run native CLI shell setup (`agy install`) best-effort so PATH is configured cleanly.
-    let _ = Command::new(&destination)
+    let mut setup_cmd = Command::new(&destination);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        setup_cmd.creation_flags(0x0800_0000);
+    }
+    let _ = setup_cmd
         .arg("install")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -566,7 +578,13 @@ pub(crate) fn cli_version_cached(path: &Path, cache_dir: Option<&Path>) -> Resul
 }
 
 pub(crate) fn cli_version(path: &Path) -> Result<String, String> {
-    let mut child = Command::new(path)
+    let mut cmd = Command::new(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

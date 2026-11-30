@@ -506,12 +506,7 @@ pub(crate) fn sanitize_child_env(command: &mut Command) {
 }
 
 fn has_on_disk_wrapper(executable: &Path) -> bool {
-    if !cfg!(unix) {
-        return false;
-    }
-    let mut real = executable.as_os_str().to_os_string();
-    real.push(".real");
-    Path::new(&real).is_file()
+    crate::patches::real_binary_path(executable).is_file()
 }
 
 pub fn open_installation(target: Target, path: &str, proxy: Option<Proxy>) -> Result<(), String> {

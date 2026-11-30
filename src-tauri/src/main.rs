@@ -10,6 +10,20 @@ fn main() {
             agy_toolkit::updater::print_generated_keypair();
             return;
         }
+        Some("--smoke-test-win-shim") => {
+            let Some(dir) = std::env::args_os().nth(2) else {
+                eprintln!("Missing directory argument for --smoke-test-win-shim");
+                std::process::exit(2);
+            };
+            if let Err(err) =
+                agy_toolkit::patches::smoke_test_windows_proxy_shim(std::path::Path::new(&dir))
+            {
+                eprintln!("Windows proxy shim smoke test failed: {err}");
+                std::process::exit(1);
+            }
+            println!("Windows proxy shim smoke test passed.");
+            return;
+        }
         _ => {}
     }
     agy_toolkit::run();

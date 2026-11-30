@@ -1,0 +1,11 @@
+[package]
+name = "agy-proxy-shim"
+version = "0.1.1"
+edition = "2021"
+authors = ["Hiddenioum"]
+license = "GPL-3.0-only"
+publish = false
+
+[[bin]]
+name = "agy-proxy-shim"
+path = "src/main.rs"

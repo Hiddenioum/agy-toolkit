@@ -13,7 +13,12 @@ use std::time::UNIX_EPOCH;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+#[cfg_attr(windows, allow(dead_code))]
 const PROXY_WRAPPER_MARKER: &str = "# AGY-TOOLKIT-PROXY-WRAPPER";
+const IMAGE_SUBSYSTEM_WINDOWS_GUI: u16 = 2;
+const IMAGE_SUBSYSTEM_WINDOWS_CUI: u16 = 3;
+#[cfg_attr(not(windows), allow(dead_code))]
+const SHIM_V2_MARKER: &[u8] = b"AGY_PROXY_SHIM_V2";
 const RTL_START: &str = "/* AGY-TOOLKIT-RTL-START */";
 const RTL_END: &str = "/* AGY-TOOLKIT-RTL-END */";
 const RTL_JS_START: &str = "// AGY-TOOLKIT-RTL-START";
@@ -1826,6 +1831,8 @@ fn detect_target_proxy(target: Target, installs: &[Installation]) -> DetectedPro
     for (bin, _) in &pairs {
         match parse_wrapper_proxy(bin) {
             Some(cfg) => {
+                #[cfg(windows)]
+                upgrade_legacy_windows_shim_if_needed(bin);
                 if first_cfg.is_none() {
                     first_cfg = Some(cfg);
                 }
@@ -1874,7 +1881,14 @@ pub fn set_target_proxy(
         touch_paths.extend(extension_js_paths(&installs));
     }
 
-    let lock_bins: Vec<PathBuf> = targets.iter().map(|(p, _)| p.clone()).collect();
+    let mut lock_bins: Vec<PathBuf> = Vec::with_capacity(targets.len() * 2);
+    for (p, _) in &targets {
+        lock_bins.push(p.clone());
+        let real = real_binary_path(p);
+        if real.is_file() {
+            lock_bins.push(real);
+        }
+    }
     ensure_windows_unlocked(&lock_bins, target, close_running)?;
     let elev = ElevationCtx::prepare(&touch_paths, target_display_name(target), sudo_password)?;
 
@@ -1916,6 +1930,330 @@ pub fn set_target_proxy(
     })
 }
 
+fn pe_optional_header_offset(pe: &[u8]) -> Option<usize> {
+    if pe.len() < 0x40 || &pe[0..2] != b"MZ" {
+        return None;
+    }
+    let e_lfanew = u32::from_le_bytes(pe[0x3c..0x40].try_into().ok()?) as usize;
+    let opt = e_lfanew.checked_add(24)?;
+    if opt.checked_add(70)? > pe.len() || &pe[e_lfanew..e_lfanew + 4] != b"PE\0\0" {
+        return None;
+    }
+    let magic = u16::from_le_bytes(pe[opt..opt + 2].try_into().ok()?);
+    if magic != 0x010b && magic != 0x020b {
+        return None;
+    }
+    Some(opt)
+}
+
+pub fn read_pe_subsystem(pe: &[u8]) -> Option<u16> {
+    let opt = pe_optional_header_offset(pe)?;
+    Some(u16::from_le_bytes(pe[opt + 68..opt + 70].try_into().ok()?))
+}
+
+pub fn patch_pe_subsystem(pe: &mut [u8], gui_subsystem: bool) -> Result<(), String> {
+    let opt = pe_optional_header_offset(pe)
+        .ok_or("Proxy shim is not a valid Windows PE32/PE32+ executable.")?;
+    let desired = if gui_subsystem {
+        IMAGE_SUBSYSTEM_WINDOWS_GUI
+    } else {
+        IMAGE_SUBSYSTEM_WINDOWS_CUI
+    };
+    pe[opt + 68..opt + 70].copy_from_slice(&desired.to_le_bytes());
+    pe[opt + 64..opt + 68].copy_from_slice(&0u32.to_le_bytes());
+    Ok(())
+}
+
+#[cfg(windows)]
+mod win_res {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
+    use windows_sys::Win32::System::LibraryLoader::{
+        BeginUpdateResourceW, EndUpdateResourceW, EnumResourceLanguagesW, EnumResourceNamesW,
+        FindResourceExW, LoadLibraryExW, LoadResource, LockResource, SizeofResource,
+        UpdateResourceW, LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_FLUSHNOWAIT, SHCNF_IDLIST,
+        SHCNF_PATHW,
+    };
+
+    const COPIED_TYPES: [u16; 3] = [3, 14, 16]; // RT_ICON, RT_GROUP_ICON, RT_VERSION
+
+    #[derive(Clone)]
+    enum ResId {
+        Int(u16),
+        Name(Vec<u16>),
+    }
+
+    impl ResId {
+        unsafe fn from_pcwstr(ptr: *const u16) -> Self {
+            let raw = ptr as usize;
+            if (raw >> 16) == 0 {
+                Self::Int(raw as u16)
+            } else {
+                let mut len = 0usize;
+                while *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let mut v = std::slice::from_raw_parts(ptr, len).to_vec();
+                v.push(0);
+                Self::Name(v)
+            }
+        }
+
+        fn as_pcwstr(&self) -> *const u16 {
+            match self {
+                Self::Int(id) => (*id as usize) as *const u16,
+                Self::Name(buf) => buf.as_ptr(),
+            }
+        }
+    }
+
+    struct RawResource {
+        type_id: u16,
+        name: ResId,
+        lang: u16,
+        data: Vec<u8>,
+    }
+
+    fn wide_null(path: &Path) -> Vec<u16> {
+        let mut w: Vec<u16> = path.as_os_str().encode_wide().collect();
+        w.push(0);
+        w
+    }
+
+    unsafe extern "system" fn enum_names_cb(
+        _hmodule: HMODULE,
+        _lptype: *const u16,
+        lpname: *const u16,
+        lparam: isize,
+    ) -> i32 {
+        let names = &mut *(lparam as *mut Vec<ResId>);
+        names.push(ResId::from_pcwstr(lpname));
+        1
+    }
+
+    unsafe extern "system" fn enum_langs_cb(
+        _hmodule: HMODULE,
+        _lptype: *const u16,
+        _lpname: *const u16,
+        wlanguage: u16,
+        lparam: isize,
+    ) -> i32 {
+        let langs = &mut *(lparam as *mut Vec<u16>);
+        langs.push(wlanguage);
+        1
+    }
+
+    fn collect_resources(exe: &Path, include_bytes: bool) -> Vec<RawResource> {
+        let wide = wide_null(exe);
+        let hmod = unsafe {
+            LoadLibraryExW(
+                wide.as_ptr(),
+                core::ptr::null_mut(),
+                LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+            )
+        };
+        if hmod.is_null() {
+            return Vec::new();
+        }
+
+        let mut out = Vec::new();
+        for type_id in COPIED_TYPES {
+            let type_ptr = (type_id as usize) as *const u16;
+            let mut names: Vec<ResId> = Vec::new();
+            unsafe {
+                let _ = EnumResourceNamesW(
+                    hmod,
+                    type_ptr,
+                    Some(enum_names_cb),
+                    (&mut names as *mut Vec<ResId>) as isize,
+                );
+            }
+            for name in names {
+                let mut langs: Vec<u16> = Vec::new();
+                unsafe {
+                    let _ = EnumResourceLanguagesW(
+                        hmod,
+                        type_ptr,
+                        name.as_pcwstr(),
+                        Some(enum_langs_cb),
+                        (&mut langs as *mut Vec<u16>) as isize,
+                    );
+                }
+                for lang in langs {
+                    if !include_bytes {
+                        out.push(RawResource {
+                            type_id,
+                            name: name.clone(),
+                            lang,
+                            data: Vec::new(),
+                        });
+                        continue;
+                    }
+                    unsafe {
+                        let hrsrc = FindResourceExW(hmod, type_ptr, name.as_pcwstr(), lang);
+                        if hrsrc.is_null() {
+                            continue;
+                        }
+                        let size = SizeofResource(hmod, hrsrc);
+                        if size == 0 {
+                            continue;
+                        }
+                        let hglob = LoadResource(hmod, hrsrc);
+                        if hglob.is_null() {
+                            continue;
+                        }
+                        let ptr = LockResource(hglob) as *const u8;
+                        if ptr.is_null() {
+                            continue;
+                        }
+                        let data = std::slice::from_raw_parts(ptr, size as usize).to_vec();
+                        out.push(RawResource {
+                            type_id,
+                            name: name.clone(),
+                            lang,
+                            data,
+                        });
+                    }
+                }
+            }
+        }
+
+        unsafe {
+            let _ = FreeLibrary(hmod);
+        }
+        out
+    }
+
+    pub fn clone_exe_resources(source_exe: &Path, target_exe: &Path) -> Result<(), String> {
+        let existing_on_target = collect_resources(target_exe, false);
+        let from_source = collect_resources(source_exe, true);
+        if existing_on_target.is_empty() && from_source.is_empty() {
+            return Ok(());
+        }
+
+        let wide_dst = wide_null(target_exe);
+        let hupd = unsafe { BeginUpdateResourceW(wide_dst.as_ptr(), 0) };
+        if hupd.is_null() {
+            return Err(format!(
+                "BeginUpdateResourceW failed on {}",
+                target_exe.display()
+            ));
+        }
+
+        for old in &existing_on_target {
+            unsafe {
+                let _ = UpdateResourceW(
+                    hupd,
+                    (old.type_id as usize) as *const u16,
+                    old.name.as_pcwstr(),
+                    old.lang,
+                    core::ptr::null(),
+                    0,
+                );
+            }
+        }
+
+        for res in &from_source {
+            let ok = unsafe {
+                UpdateResourceW(
+                    hupd,
+                    (res.type_id as usize) as *const u16,
+                    res.name.as_pcwstr(),
+                    res.lang,
+                    res.data.as_ptr().cast(),
+                    res.data.len() as u32,
+                )
+            };
+            if ok == 0 {
+                unsafe {
+                    let _ = EndUpdateResourceW(hupd, 1);
+                }
+                return Err(format!(
+                    "UpdateResourceW failed while copying resource type {} into {}",
+                    res.type_id,
+                    target_exe.display()
+                ));
+            }
+        }
+
+        let committed = unsafe { EndUpdateResourceW(hupd, 0) };
+        if committed == 0 {
+            return Err(format!(
+                "EndUpdateResourceW failed on {}",
+                target_exe.display()
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn count_group_icons(exe: &Path) -> usize {
+        collect_resources(exe, false)
+            .into_iter()
+            .filter(|r| r.type_id == 14)
+            .count()
+    }
+
+    pub fn notify_shell_icon_changed(exe: &Path) {
+        let wide = wide_null(exe);
+        unsafe {
+            SHChangeNotify(
+                SHCNE_UPDATEITEM as i32,
+                SHCNF_PATHW | SHCNF_FLUSHNOWAIT,
+                wide.as_ptr().cast(),
+                core::ptr::null(),
+            );
+            SHChangeNotify(
+                SHCNE_ASSOCCHANGED as i32,
+                SHCNF_IDLIST | SHCNF_FLUSHNOWAIT,
+                core::ptr::null(),
+                core::ptr::null(),
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack.len() >= needle.len()
+        && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[cfg(windows)]
+fn upgrade_legacy_windows_shim_if_needed(bin: &Path) {
+    let real = real_binary_path(bin);
+    if !real.is_file() || !bin.is_file() {
+        return;
+    }
+    let Ok(meta) = bin.metadata() else {
+        return;
+    };
+    if meta.len() == 0 || meta.len() > 8 * 1024 * 1024 {
+        return;
+    }
+    let Ok(bytes) = fs::read(bin) else {
+        return;
+    };
+    if contains_subslice(&bytes, SHIM_V2_MARKER) {
+        return;
+    }
+    let Ok(cfg_bytes) = fs::read(proxy_sidecar_path(bin)) else {
+        return;
+    };
+    let Ok(cfg) = serde_json::from_slice::<ShimProxyConfig>(&cfg_bytes) else {
+        return;
+    };
+    if OpenOptions::new().read(true).write(true).open(bin).is_err() {
+        return;
+    }
+    let elev = ElevationCtx;
+    let _ = wrap_binary(bin, &cfg.protocol, &cfg.host, cfg.port, cfg.electron, &elev);
+}
+
 fn wrap_binary(
     bin: &Path,
     protocol: &str,
@@ -1938,11 +2276,31 @@ fn wrap_binary(
         elev.rename_path(bin, &real)?;
     }
 
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
         let shim_src =
             windows_shim_source().ok_or("agy-proxy-shim.exe was not found next to AGY Toolkit.")?;
-        let shim_bytes =
+        let mut shim_bytes =
             fs::read(&shim_src).map_err(|e| format!("Could not read proxy shim: {e}"))?;
+        patch_pe_subsystem(&mut shim_bytes, electron)?;
+
+        let parent = bin.parent().ok_or("Invalid target binary directory")?;
+        let mut staged = tempfile::Builder::new()
+            .prefix(".agy-shim-")
+            .suffix(".exe")
+            .tempfile_in(parent)
+            .map_err(|e| format!("Could not stage Windows proxy shim: {e}"))?;
+        staged
+            .write_all(&shim_bytes)
+            .and_then(|_| staged.flush())
+            .map_err(|e| format!("Could not write staged Windows proxy shim: {e}"))?;
+        let staged_path = staged.into_temp_path();
+
+        if let Err(err) = win_res::clone_exe_resources(&real, &staged_path) {
+            let _ = fs::remove_file(&staged_path);
+            return Err(err);
+        }
+
         let cfg = ShimProxyConfig {
             protocol: protocol.to_owned(),
             host: host.to_owned(),
@@ -1951,26 +2309,36 @@ fn wrap_binary(
         };
         let cfg_bytes = serde_json::to_vec_pretty(&cfg).map_err(|e| e.to_string())?;
         elev.write_bytes(&proxy_sidecar_path(bin), &cfg_bytes, false)?;
-        elev.write_bytes(bin, &shim_bytes, true)?;
+
+        if let Err(persist_err) = staged_path.persist(bin) {
+            let fallback_path = persist_err.path;
+            let cloned_bytes = fs::read(&fallback_path)
+                .map_err(|e| format!("Could not read staged proxy shim: {e}"))?;
+            let _ = fs::remove_file(&fallback_path);
+            elev.write_bytes(bin, &cloned_bytes, true)?;
+        }
+        win_res::notify_shell_icon_changed(bin);
         return Ok(true);
     }
 
-    let real_name = real
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("Invalid binary filename")?;
-    let all_scheme = if protocol == "http" { "http" } else { "socks5h" };
-    let electron_scheme = if protocol == "http" { "http" } else { "socks5" };
-    let electron_block = if electron {
-        format!(
-            "    if [[ -z \"$ELECTRON_RUN_AS_NODE\" ]]; then\n        PROXY_ARGS=(\"--proxy-server={electron_scheme}://${{PROXY_HOST}}:${{PROXY_PORT}}\")\n    fi"
-        )
-    } else {
-        String::new()
-    };
+    #[cfg(not(windows))]
+    {
+        let real_name = real
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Invalid binary filename")?;
+        let all_scheme = if protocol == "http" { "http" } else { "socks5h" };
+        let electron_scheme = if protocol == "http" { "http" } else { "socks5" };
+        let electron_block = if electron {
+            format!(
+                "    if [[ -z \"$ELECTRON_RUN_AS_NODE\" ]]; then\n        PROXY_ARGS=(\"--proxy-server={electron_scheme}://${{PROXY_HOST}}:${{PROXY_PORT}}\")\n    fi"
+            )
+        } else {
+            String::new()
+        };
 
-    let script = format!(
-        r#"#!/usr/bin/env bash
+        let script = format!(
+            r#"#!/usr/bin/env bash
 {PROXY_WRAPPER_MARKER}
 PROXY_PROTO="{protocol}"
 PROXY_HOST="{host}"
@@ -1992,10 +2360,11 @@ fi
 
 exec "$REAL_BIN" "${{PROXY_ARGS[@]}}" "$@"
 "#
-    );
+        );
 
-    elev.write_bytes(bin, script.as_bytes(), true)?;
-    Ok(true)
+        elev.write_bytes(bin, script.as_bytes(), true)?;
+        Ok(true)
+    }
 }
 
 fn unwrap_binary(bin: &Path, elev: &ElevationCtx) -> Result<bool, String> {
@@ -2010,7 +2379,91 @@ fn unwrap_binary(bin: &Path, elev: &ElevationCtx) -> Result<bool, String> {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(bin, fs::Permissions::from_mode(0o755));
     }
+    #[cfg(windows)]
+    win_res::notify_shell_icon_changed(bin);
     Ok(true)
+}
+
+pub fn smoke_test_windows_proxy_shim(work_dir: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let shim_src =
+            windows_shim_source().ok_or("agy-proxy-shim.exe not found next to AGY Toolkit")?;
+        let raw_shim_icons = win_res::count_group_icons(&shim_src);
+        if raw_shim_icons != 0 {
+            return Err(format!(
+                "agy-proxy-shim.exe must have 0 embedded icons, found {raw_shim_icons}"
+            ));
+        }
+
+        let self_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let orig_icons = win_res::count_group_icons(&self_exe);
+        if orig_icons == 0 {
+            return Err("Source GUI executable has 0 group icons to clone".into());
+        }
+
+        fs::create_dir_all(work_dir).map_err(|e| e.to_string())?;
+        let mock_app = work_dir.join("MockAntigravity.exe");
+        fs::copy(&self_exe, &mock_app).map_err(|e| e.to_string())?;
+        let orig_len = mock_app.metadata().map_err(|e| e.to_string())?.len();
+
+        let elev = ElevationCtx;
+        wrap_binary(&mock_app, "socks5", "127.0.0.1", 10808, true, &elev)?;
+
+        let real_app = real_binary_path(&mock_app);
+        if !real_app.is_file() {
+            return Err("Expected MockAntigravity.real.exe after wrap_binary".into());
+        }
+        let wrapped_bytes = fs::read(&mock_app).map_err(|e| e.to_string())?;
+        if !contains_subslice(&wrapped_bytes, SHIM_V2_MARKER) {
+            return Err("Wrapped shim is missing AGY_PROXY_SHIM_V2 marker".into());
+        }
+        let subsys = read_pe_subsystem(&wrapped_bytes);
+        if subsys != Some(IMAGE_SUBSYSTEM_WINDOWS_GUI) {
+            return Err(format!(
+                "Expected WINDOWS_GUI subsystem (2) on wrapped Electron shim, got {subsys:?}"
+            ));
+        }
+        let cloned_icons = win_res::count_group_icons(&mock_app);
+        if cloned_icons != orig_icons {
+            return Err(format!(
+                "Expected {orig_icons} cloned group icon(s) on wrapped shim, got {cloned_icons}"
+            ));
+        }
+
+        // Also verify legacy v0.1.0 shim self-healing!
+        let mut fake_legacy = fs::read(&shim_src).map_err(|e| e.to_string())?;
+        if let Some(pos) = fake_legacy
+            .windows(SHIM_V2_MARKER.len())
+            .position(|w| w == SHIM_V2_MARKER)
+        {
+            fake_legacy[pos..pos + SHIM_V2_MARKER.len()].fill(b'X');
+        }
+        patch_pe_subsystem(&mut fake_legacy, false)?;
+        fs::write(&mock_app, &fake_legacy).map_err(|e| e.to_string())?;
+        if read_pe_subsystem(&fs::read(&mock_app).unwrap()) != Some(IMAGE_SUBSYSTEM_WINDOWS_CUI) {
+            return Err("Failed preparing fake legacy CUI shim".into());
+        }
+        upgrade_legacy_windows_shim_if_needed(&mock_app);
+        let healed_bytes = fs::read(&mock_app).map_err(|e| e.to_string())?;
+        if read_pe_subsystem(&healed_bytes) != Some(IMAGE_SUBSYSTEM_WINDOWS_GUI)
+            || win_res::count_group_icons(&mock_app) != orig_icons
+        {
+            return Err("Legacy v0.1.0 shim auto-heal did not restore GUI subsystem and icons".into());
+        }
+
+        unwrap_binary(&mock_app, &elev)?;
+        let restored_len = mock_app.metadata().map_err(|e| e.to_string())?.len();
+        if restored_len != orig_len || real_app.exists() {
+            return Err("unwrap_binary did not cleanly restore original executable".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = work_dir;
+        Err("Windows proxy shim smoke test is only supported on Windows.".into())
+    }
 }
 
 // ============================================================================
@@ -2912,5 +3365,31 @@ mod tests {
         let restored = patch_embedded_zip_bytes(&patched, false)
             .expect("real ~/.gemini/bin/agy embedded ZIP must restore cleanly in-place");
         assert_eq!(restored.len(), orig_slice.len());
+    }
+
+    #[test]
+    fn patches_pe32_and_pe32_plus_subsystem_flags_cleanly() {
+        for magic in [0x010bu16, 0x020bu16] {
+            let mut pe = vec![0u8; 256];
+            pe[0..2].copy_from_slice(b"MZ");
+            let e_lfanew = 0x80u32;
+            pe[0x3c..0x40].copy_from_slice(&e_lfanew.to_le_bytes());
+            let opt = (e_lfanew as usize) + 24;
+            pe[e_lfanew as usize..e_lfanew as usize + 4].copy_from_slice(b"PE\0\0");
+            pe[opt..opt + 2].copy_from_slice(&magic.to_le_bytes());
+            pe[opt + 64..opt + 68].copy_from_slice(&0xdead_beefu32.to_le_bytes());
+            pe[opt + 68..opt + 70].copy_from_slice(&IMAGE_SUBSYSTEM_WINDOWS_CUI.to_le_bytes());
+
+            assert_eq!(read_pe_subsystem(&pe), Some(IMAGE_SUBSYSTEM_WINDOWS_CUI));
+            patch_pe_subsystem(&mut pe, true).unwrap();
+            assert_eq!(read_pe_subsystem(&pe), Some(IMAGE_SUBSYSTEM_WINDOWS_GUI));
+            assert_eq!(&pe[opt + 64..opt + 68], &0u32.to_le_bytes());
+
+            patch_pe_subsystem(&mut pe, false).unwrap();
+            assert_eq!(read_pe_subsystem(&pe), Some(IMAGE_SUBSYSTEM_WINDOWS_CUI));
+        }
+
+        let mut not_pe = b"\x7fELF_not_a_windows_binary".to_vec();
+        assert!(patch_pe_subsystem(&mut not_pe, true).is_err());
     }
 }
