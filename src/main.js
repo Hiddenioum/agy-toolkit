@@ -1,10 +1,12 @@
 import {
+  applyDetectedProxy,
   closeAllCustomSelects,
   handlePatchToggle,
   handleProxySubmit,
   hasUpdate,
   patchGroupKey,
   products,
+  refreshDetectedProxies,
   refreshInstallations,
   refreshLatestVersions,
   renderProgramPanel,
@@ -66,6 +68,8 @@ const state = {
   pendingUsage: new Set(),
   scanning: false,
   scanFailed: false,
+  detectedProxies: [],
+  detectingProxies: false,
   aboutInfo: null,
   appUpdate: null,
   themePref: document.documentElement.dataset.themePref || 'system',
@@ -620,6 +624,10 @@ root.addEventListener('click', event => {
     closeTab(close.dataset.close);
   } else if (action?.dataset.action === 'scan') {
     void refreshInstallations(ctx);
+  } else if (action?.dataset.action === 'refresh-proxies') {
+    void refreshDetectedProxies(ctx);
+  } else if (action?.dataset.action === 'apply-detected-proxy') {
+    applyDetectedProxy(ctx, action);
   } else if (action?.dataset.action === 'check-app-update') {
     void checkAppUpdates(ctx, { manual: true });
   } else if (action?.dataset.action === 'quick-restart-update') {

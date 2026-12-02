@@ -291,6 +291,13 @@ fn validate_proxy(proxy: installs::Proxy) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn detect_active_proxies() -> Result<Vec<net::DetectedLocalProxy>, String> {
+    tauri::async_runtime::spawn_blocking(net::detect_active_proxies)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn open_installation(
     target: discovery::Target,
     path: String,
@@ -782,6 +789,7 @@ pub fn run() {
             manage_desktop,
             manage_extension,
             validate_proxy,
+            detect_active_proxies,
             open_installation,
             open_install_folder,
             open_verification_url,

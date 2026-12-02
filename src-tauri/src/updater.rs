@@ -1266,7 +1266,10 @@ mod tests {
         use std::io::{BufRead, BufReader};
         use std::net::TcpListener;
 
-        let payload_bytes = b"#!/bin/sh\necho 'AGY Toolkit v0.2.0 updated binary'\n".to_vec();
+        let cur_ver = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+        let next_version = format!("{}.{}.0", cur_ver.major, cur_ver.minor + 1);
+        let payload_bytes =
+            format!("#!/bin/sh\necho 'AGY Toolkit v{next_version} updated binary'\n").into_bytes();
         let good_sha = encode_hex(&Sha256::digest(&payload_bytes));
         let bad_sha = "0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -1274,6 +1277,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let payload_for_srv = payload_bytes.clone();
         let sha_for_srv = good_sha.clone();
+        let next_for_srv = next_version.clone();
 
         let server = std::thread::spawn(move || {
             for _ in 0..5 {
@@ -1297,7 +1301,7 @@ mod tests {
                     }
                     "/optional.json" => {
                         let body = serde_json::json!({
-                            "version": "0.2.0",
+                            "version": next_for_srv,
                             "mandatory": false,
                             "min_supported_version": "0.1.0",
                             "notes": "Optional feature release",
@@ -1330,7 +1334,7 @@ mod tests {
                     }
                     "/mandatory.json" => {
                         let body = serde_json::json!({
-                            "version": "0.2.0",
+                            "version": next_for_srv,
                             "mandatory": true,
                             "notes": "Critical security update",
                             "platforms": {
@@ -1397,7 +1401,7 @@ mod tests {
         let res_opt = check_for_updates(true).unwrap();
         assert!(res_opt.update_available);
         assert!(!res_opt.mandatory);
-        assert_eq!(res_opt.latest_version, "0.2.0");
+        assert_eq!(res_opt.latest_version, next_version);
 
         // 3. Test Mandatory release -> update_available: true, mandatory: true
         std::env::set_var(

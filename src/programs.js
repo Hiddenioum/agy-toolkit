@@ -76,6 +76,15 @@ export function formatProgressStats(prog) {
   return 'In progress…';
 }
 
+function escapeHtml(text) {
+  return String(text ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
 function formatDisplayPath(rawPath) {
   if (!rawPath) return '';
   const linuxHomeMatch = /^\/home\/[^/]+(\/.*)?$/.exec(rawPath);
@@ -217,6 +226,29 @@ export function renderProgramPanel(ctx, product) {
   const showProgress = Boolean(prog) || (targetBusy && (busyLabel === 'Installing…' || busyLabel === 'Updating…'));
   const pctNum = typeof prog?.percent === 'number' ? Math.max(2, Math.min(100, prog.percent)) : null;
   const protoLabel = proxy.protocol === 'http' ? 'HTTP' : 'SOCKS5';
+  const detectedProxies = Array.isArray(state.detectedProxies) ? state.detectedProxies : [];
+  let detectedProxiesHtml = '';
+  if (detectedProxies.length > 0) {
+    detectedProxiesHtml = detectedProxies.map(item => {
+      const itemProto = item.protocol === 'http' ? 'http' : 'socks5';
+      const itemHost = item.host || '127.0.0.1';
+      const itemPort = Number(item.port) || 0;
+      const isSelected = proxyChecked
+        && proxy.protocol === itemProto
+        && proxy.host === itemHost
+        && Number(proxy.port) === itemPort;
+      const chipLabel = escapeHtml(item.label || 'Local');
+      const chipAddr = `${itemProto.toUpperCase()} ${escapeHtml(itemHost)}:${itemPort}`;
+      const tooltip = isSelected
+        ? `Active proxy (${chipAddr})`
+        : `Click to apply ${chipAddr}`;
+      return `<button type="button" class="proxy-chip${isSelected ? ' is-selected' : ''}" data-action="apply-detected-proxy" data-protocol="${itemProto}" data-host="${escapeHtml(itemHost)}" data-port="${itemPort}" data-tooltip="${escapeHtml(tooltip)}" ${proxyDisabled}><span class="proxy-chip-dot" aria-hidden="true"></span><span class="proxy-chip-name">${chipLabel}</span><span class="proxy-chip-sep" aria-hidden="true">·</span><span class="proxy-chip-addr">${chipAddr}</span></button>`;
+    }).join('');
+  } else if (state.detectingProxies) {
+    detectedProxiesHtml = '<span class="detected-proxies-empty">Scanning active local proxies…</span>';
+  } else {
+    detectedProxiesHtml = '<span class="detected-proxies-empty">No active local proxy detected</span>';
+  }
 
   panel.innerHTML = `
     <div class="heading-actions program-header">
@@ -280,6 +312,13 @@ export function renderProgramPanel(ctx, product) {
             <label class="field"><span class="field-label">Host</span><input name="host" class="host-input" type="text" maxlength="253" placeholder="127.0.0.1" autocomplete="off" spellcheck="false" required ${proxyDisabled}></label>
             <label class="field"><span class="field-label">Port</span><input name="port" class="port" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="5" placeholder="10808" autocomplete="off" spellcheck="false" required ${proxyDisabled}></label>
             <button type="submit" class="action" ${proxyDisabled}>Save</button>
+          </div>
+          <div class="detected-proxies">
+            <div class="detected-proxies-head">
+              <span class="detected-proxies-label">Active proxies</span>
+              <button type="button" class="detected-proxies-refresh${state.detectingProxies ? ' is-spinning' : ''}" data-action="refresh-proxies" data-tooltip="Scan active local proxies" aria-label="Scan active local proxies" ${state.detectingProxies || !isInstalled || !supportsProxy ? 'disabled' : ''}>${ctx.icon('refresh')}</button>
+            </div>
+            <div class="detected-proxies-list">${detectedProxiesHtml}</div>
           </div>
         </form>
       </div>
@@ -364,6 +403,62 @@ export async function refreshLatestVersions(ctx) {
   }
 }
 
+export async function refreshDetectedProxies(ctx) {
+  const { state } = ctx;
+  if (state.detectingProxies) return;
+  state.detectingProxies = true;
+  if (products.some(product => product.id === state.active)) {
+    ctx.renderEditor();
+  }
+  try {
+    const found = await ctx.invoke('detect_active_proxies');
+    state.detectedProxies = Array.isArray(found) ? found : [];
+  } catch {
+    state.detectedProxies = [];
+  } finally {
+    state.detectingProxies = false;
+    if (products.some(product => product.id === state.active)) {
+      ctx.renderEditor();
+    }
+  }
+}
+
+export function applyDetectedProxy(ctx, button) {
+  const panel = ctx.get('program-panel');
+  const form = panel?.querySelector('.proxy-setting form');
+  if (!form || !button || button.disabled) return;
+
+  const protocol = button.dataset.protocol === 'http' ? 'http' : 'socks5';
+  const host = (button.dataset.host || '').trim();
+  const port = (button.dataset.port || '').trim();
+  if (!host || !port) return;
+
+  const fields = form.elements;
+  const protoInput = fields.namedItem('protocol');
+  const hostInput = fields.namedItem('host');
+  const portInput = fields.namedItem('port');
+  const enabledInput = fields.namedItem('enabled');
+
+  if (protoInput) protoInput.value = protocol;
+  const selectWrap = form.querySelector('.custom-select[data-select="protocol"]');
+  if (selectWrap) {
+    const valueEl = selectWrap.querySelector('.select-value');
+    if (valueEl) valueEl.textContent = protocol === 'http' ? 'HTTP' : 'SOCKS5';
+    selectWrap.querySelectorAll('.select-option').forEach(opt => {
+      opt.setAttribute('aria-selected', String(opt.dataset.value === protocol));
+    });
+  }
+  if (hostInput) hostInput.value = host;
+  if (portInput) portInput.value = port;
+  if (enabledInput) {
+    enabledInput.checked = true;
+    if (enabledInput.nextElementSibling) {
+      enabledInput.nextElementSibling.textContent = 'On';
+    }
+  }
+  form.requestSubmit();
+}
+
 export async function refreshInstallations(ctx) {
   const { state } = ctx;
   if (state.scanning) return;
@@ -372,6 +467,7 @@ export async function refreshInstallations(ctx) {
   ctx.syncProgressBar();
   ctx.renderEditor();
   ctx.log('Scanning local installations…', 'info');
+  void refreshDetectedProxies(ctx);
   try {
     const [installations, patchState] = await Promise.all([
       ctx.invoke('scan_installations'),

@@ -351,6 +351,46 @@ fn is_native_executable(path: &Path) -> bool {
     (n >= 4 && &head[..4] == b"\x7fELF") || (n >= 2 && &head[..2] == b"MZ")
 }
 
+fn is_wrappable_binary(path: &Path) -> bool {
+    if real_binary_path(path).is_file() {
+        return true;
+    }
+    if !path.is_file() || path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+        return false;
+    }
+    is_native_executable(path)
+}
+
+fn describe_non_native_binary(path: &Path) -> &'static str {
+    if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+        return "symbolic link";
+    }
+    let Ok(mut f) = fs::File::open(path) else {
+        return "unreadable file";
+    };
+    let mut buf = [0u8; 256];
+    let Ok(n) = f.read(&mut buf) else {
+        return "unreadable file";
+    };
+    if n == 0 {
+        return "empty file";
+    }
+    if n >= 2 && &buf[..2] == b"#!" {
+        return "shell script without a .real binary";
+    }
+    let head = String::from_utf8_lossy(&buf[..n])
+        .trim_start()
+        .to_ascii_lowercase();
+    if head.starts_with("<!doctype")
+        || head.starts_with("<html")
+        || head.starts_with("<?xml")
+        || head.starts_with('{')
+    {
+        return "non-binary text/download file";
+    }
+    "non-native file"
+}
+
 fn gemini_agy_slot() -> Option<PathBuf> {
     let h = home()?;
     let candidates = if cfg!(windows) {
@@ -1701,8 +1741,13 @@ pub fn set_region_patch(
 // 2. PROXY WRAPPER (Independent CLI & App; Synced IDE + Extension Engine Only)
 // ============================================================================
 
-fn wrapper_targets_for(target: Target, installs: &[Installation]) -> Vec<(PathBuf, bool)> {
+fn collect_wrapper_targets_with_agy(
+    target: Target,
+    installs: &[Installation],
+    agy_slot: Option<PathBuf>,
+) -> (Vec<(PathBuf, bool)>, Vec<String>) {
     let mut out = Vec::new();
+    let mut skipped = Vec::new();
     let targets_to_collect: &[Target] = match target {
         Target::Ide | Target::Extension => &[Target::Ide, Target::Extension],
         Target::Cli | Target::App => std::slice::from_ref(&target),
@@ -1758,13 +1803,25 @@ fn wrapper_targets_for(target: Target, installs: &[Installation]) -> Vec<(PathBu
     }
 
     if matches!(target, Target::Ide | Target::Extension) {
-        if let Some(agy) = gemini_agy_slot() {
+        if let Some(agy) = agy_slot {
             if !out.iter().any(|(p, _)| p == &agy) {
-                out.push((agy, false));
+                if is_wrappable_binary(&agy) {
+                    out.push((agy, false));
+                } else {
+                    skipped.push(format!(
+                        "{} ({})",
+                        agy.display(),
+                        describe_non_native_binary(&agy)
+                    ));
+                }
             }
         }
     }
-    out
+    (out, skipped)
+}
+
+fn wrapper_targets_for(target: Target, installs: &[Installation]) -> Vec<(PathBuf, bool)> {
+    collect_wrapper_targets_with_agy(target, installs, gemini_agy_slot()).0
 }
 
 fn parse_wrapper_proxy(path: &Path) -> Option<DetectedProxy> {
@@ -1868,12 +1925,31 @@ pub fn set_target_proxy(
         return Err("Proxy shim executable was not found alongside AGY Toolkit.".into());
     }
     let installs = discovery::scan();
-    let targets = wrapper_targets_for(target, &installs);
+    let (targets, skipped) = collect_wrapper_targets_with_agy(target, &installs, gemini_agy_slot());
     if targets.is_empty() {
+        if let Some(first_skipped) = skipped.first() {
+            return Err(format!(
+                "Cannot configure proxy for {}: {first_skipped}. Remove that file and reopen {} so it downloads a fresh binary.",
+                target_display_name(target),
+                target_display_name(target)
+            ));
+        }
         return Err(format!(
             "No executable found to configure proxy for {}.",
             target_display_name(target)
         ));
+    }
+
+    if enabled {
+        for (bin, _) in &targets {
+            if !is_wrappable_binary(bin) {
+                return Err(format!(
+                    "{} is a {} and cannot be wrapped directly.",
+                    bin.display(),
+                    describe_non_native_binary(bin)
+                ));
+            }
+        }
     }
 
     let mut touch_paths: Vec<PathBuf> = targets.iter().map(|(p, _)| p.clone()).collect();
@@ -1920,13 +1996,21 @@ pub fn set_target_proxy(
         target_display_name(target)
     };
     let _ = changed;
+    let skipped_note = if skipped.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Skipped {}.",
+            skipped.join(", ")
+        )
+    };
     Ok(if enabled {
         format!(
-            "Proxy enabled for {label} ({}://{host}:{port}).",
+            "Proxy enabled for {label} ({}://{host}:{port}).{skipped_note}",
             protocol.to_ascii_uppercase()
         )
     } else {
-        format!("Proxy disabled for {label}.")
+        format!("Proxy disabled for {label}.{skipped_note}")
     })
 }
 
@@ -2478,12 +2562,28 @@ fn locate_embedded_web_zip(data: &[u8]) -> Option<(usize, usize)> {
         if pos + 22 > data.len() {
             continue;
         }
-        let cd_size = u32::from_le_bytes(data[pos + 12..pos + 16].try_into().ok()?) as usize;
-        let cd_off = u32::from_le_bytes(data[pos + 16..pos + 20].try_into().ok()?) as usize;
-        let comment_len = u16::from_le_bytes(data[pos + 20..pos + 22].try_into().ok()?) as usize;
-        let zip_end = pos.checked_add(22)?.checked_add(comment_len)?;
-        let zip_start = pos.checked_sub(cd_size)?.checked_sub(cd_off)?;
-        if zip_end > data.len() || &data[zip_start..zip_start + 4] != b"PK\x03\x04" {
+        let Ok(cd_size_bytes) = data[pos + 12..pos + 16].try_into() else {
+            continue;
+        };
+        let Ok(cd_off_bytes) = data[pos + 16..pos + 20].try_into() else {
+            continue;
+        };
+        let Ok(comment_len_bytes) = data[pos + 20..pos + 22].try_into() else {
+            continue;
+        };
+        let cd_size = u32::from_le_bytes(cd_size_bytes) as usize;
+        let cd_off = u32::from_le_bytes(cd_off_bytes) as usize;
+        let comment_len = u16::from_le_bytes(comment_len_bytes) as usize;
+        let Some(zip_end) = pos.checked_add(22).and_then(|v| v.checked_add(comment_len)) else {
+            continue;
+        };
+        let Some(zip_start) = pos.checked_sub(cd_size).and_then(|v| v.checked_sub(cd_off)) else {
+            continue;
+        };
+        if zip_end > data.len()
+            || zip_start + 4 > zip_end
+            || &data[zip_start..zip_start + 4] != b"PK\x03\x04"
+        {
             continue;
         }
         if let Ok(mut archive) = ZipArchive::new(Cursor::new(&data[zip_start..zip_end])) {
@@ -3347,6 +3447,68 @@ mod tests {
     }
 
     #[test]
+    fn locate_embedded_web_zip_skips_false_positive_eocd_signatures() {
+        let mut raw_zip = Cursor::new(Vec::<u8>::new());
+        {
+            let mut w = ZipWriter::new(&mut raw_zip);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            w.start_file("index.html", opts).unwrap();
+            w.write_all(b"<html><body>hi</body></html>").unwrap();
+            w.start_file("compiled_tailwind.css", opts).unwrap();
+            w.write_all(b"body{color:#fff;}").unwrap();
+            w.finish().unwrap();
+        }
+        let zip_bytes = raw_zip.into_inner();
+        let mut blob = b"\x7fELF_prefix_padding_bytes_1234567890".to_vec();
+        let expected_start = blob.len();
+        blob.extend_from_slice(&zip_bytes);
+        let expected_end = blob.len();
+
+        // Append a false-positive EOCD signature with huge cd_size/cd_off (like agy v1.5.21).
+        blob.extend_from_slice(b"trailing_code_before_false_eocd");
+        blob.extend_from_slice(b"PK\x05\x06");
+        blob.extend_from_slice(&[0u8; 8]);
+        blob.extend_from_slice(&3_095_837_239u32.to_le_bytes());
+        blob.extend_from_slice(&4_054_423_299u32.to_le_bytes());
+        blob.extend_from_slice(&0u16.to_le_bytes());
+        blob.extend_from_slice(b"more_trailing_bytes");
+
+        assert_eq!(
+            locate_embedded_web_zip(&blob),
+            Some((expected_start, expected_end))
+        );
+    }
+
+    #[test]
+    fn collect_wrapper_targets_skips_non_native_agy_when_ide_binary_is_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let ide_dir = dir.path().join("ide");
+        fs::create_dir_all(&ide_dir).unwrap();
+        let ide_bin = ide_dir.join("antigravity-ide");
+        fs::write(&ide_bin, b"\x7fELF_mock_ide_binary").unwrap();
+
+        let bad_agy = dir.path().join("agy");
+        fs::write(&bad_agy, b"#!/usr/bin/env bash\necho broken wrapper\n").unwrap();
+
+        let installs = vec![Installation {
+            target: Target::Ide,
+            path: ide_dir.to_string_lossy().into_owned(),
+            version: Some("2.9.0".into()),
+        }];
+
+        let (targets, skipped) =
+            collect_wrapper_targets_with_agy(Target::Ide, &installs, Some(bad_agy.clone()));
+        assert_eq!(targets, vec![(ide_bin, true)]);
+        assert_eq!(skipped.len(), 1);
+        assert!(skipped[0].contains("shell script without a .real binary"));
+
+        let (ext_targets, ext_skipped) =
+            collect_wrapper_targets_with_agy(Target::Extension, &[], Some(bad_agy));
+        assert!(ext_targets.is_empty());
+        assert_eq!(ext_skipped.len(), 1);
+    }
+
+    #[test]
     fn real_local_agy_embedded_zip_roundtrips_in_memory_if_present() {
         let Some(real_bin) = gemini_agy_real_binary() else {
             return;
@@ -3354,9 +3516,8 @@ mod tests {
         let Ok(data) = fs::read(&real_bin) else {
             return;
         };
-        let Some((start, end)) = locate_embedded_web_zip(&data) else {
-            return;
-        };
+        let (start, end) = locate_embedded_web_zip(&data)
+            .expect("real ~/.gemini/bin/agy must locate embedded webview ZIP");
         let orig_slice = &data[start..end];
         let patched = patch_embedded_zip_bytes(orig_slice, true)
             .expect("real ~/.gemini/bin/agy embedded ZIP must fit RTL patch in-place");

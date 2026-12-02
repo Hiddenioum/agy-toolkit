@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0] - 2026-12-02
+
+### Added
+
+- Added cross-platform **Active proxies** auto-detection under the **Proxy** section (detects active local SOCKS5/HTTP proxies via live protocol probing on Linux and Windows) with one-click chips to select and apply a proxy immediately.
+
+### Fixed
+
+- Fixed **Right-to-left text** patching failing on newer `agy` binaries (such as `v1.5.21`) when a false-positive ZIP EOCD signature appeared after the embedded webview archive.
+- Fixed **Proxy** toggling on Linux getting blocked or left half-applied when `~/.gemini/bin/agy` was a non-native file (such as a shell script without `.real`, symlink, or corrupted download), now skipping invalid secondary binaries with a clear log message and reporting actionable guidance when no valid binary exists.
+
 ## [0.1.2] - 2026-11-30
 
 ### Changed
