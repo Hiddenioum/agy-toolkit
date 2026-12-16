@@ -3,23 +3,71 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use url::Url;
 
-const DOWNLOADS: &str = "https://antigravity.google/download";
+const DOWNLOADS: &str = "https://antigravity.google/download/";
 const MAX_PAGE: u64 = 2 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 5;
 
 pub(crate) struct Release {
     pub version: String,
     pub url: Url,
 }
 
+fn is_allowed_download_redirect(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("antigravity.google")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port_or_known_default() == Some(443)
+}
+
 fn download_page() -> Result<String, String> {
-    let response = net::http_client()?.get(DOWNLOADS).send().and_then(reqwest::blocking::Response::error_for_status)
-        .map_err(|error| format!("Could not read Antigravity releases: {error}"))?;
-    let mut page = String::new();
-    response.take(MAX_PAGE + 1).read_to_string(&mut page).map_err(|error| error.to_string())?;
-    if page.len() as u64 > MAX_PAGE {
-        return Err("Antigravity release information exceeded its size limit.".into());
+    let client = net::http_client()?;
+    let mut current = Url::parse(DOWNLOADS).map_err(|error| error.to_string())?;
+
+    for _ in 0..=MAX_REDIRECTS {
+        let response = client
+            .get(current.clone())
+            .send()
+            .map_err(|error| format!("Could not read Antigravity releases: {error}"))?;
+
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| "Antigravity releases returned a redirect without a Location header.".to_owned())?;
+            let next = current
+                .join(location)
+                .map_err(|error| format!("Invalid Antigravity releases redirect URL: {error}"))?;
+            if !is_allowed_download_redirect(&next) {
+                return Err("Antigravity releases redirected to an untrusted host.".into());
+            }
+            current = next;
+            continue;
+        }
+
+        let response = response
+            .error_for_status()
+            .map_err(|error| format!("Could not read Antigravity releases: {error}"))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "Could not read Antigravity releases: unexpected HTTP status {}",
+                response.status()
+            ));
+        }
+
+        let mut page = String::new();
+        response
+            .take(MAX_PAGE + 1)
+            .read_to_string(&mut page)
+            .map_err(|error| error.to_string())?;
+        if page.len() as u64 > MAX_PAGE {
+            return Err("Antigravity release information exceeded its size limit.".into());
+        }
+        return Ok(page);
     }
-    Ok(page)
+
+    Err("Antigravity releases exceeded the maximum number of redirects.".into())
 }
 
 pub(crate) fn latest_versions() -> Result<BTreeMap<&'static str, String>, String> {
@@ -67,17 +115,96 @@ pub(crate) fn latest_versions() -> Result<BTreeMap<&'static str, String>, String
 }
 
 fn page_version<'a>(page: &'a str, tab: &str) -> Option<&'a str> {
-    let href = format!("href=\"/docs/changelog?tab={tab}\"");
-    let (_, rest) = page.split_once(&href)?;
-    let (_, rest) = rest.split_once('>')?;
-    let (text, _) = rest.split_once('<')?;
-    let version = text.trim().strip_prefix('v')?;
-    numeric_version(version).then_some(version)
+    for prefix_pat in [
+        format!("href=\"/docs/changelog/?tab={tab}\""),
+        format!("href=\"/docs/changelog?tab={tab}\""),
+    ] {
+        let Some((_, rest)) = page.split_once(&prefix_pat) else {
+            continue;
+        };
+        let Some((_, rest)) = rest.split_once('>') else {
+            continue;
+        };
+        let Some((text, _)) = rest.split_once('<') else {
+            continue;
+        };
+        let trimmed = text.trim();
+        let version = trimmed
+            .strip_prefix('v')
+            .or_else(|| trimmed.strip_prefix('V'))?;
+        if numeric_version(version) {
+            return Some(version);
+        }
+    }
+    if matches!(tab, "hub" | "ide") {
+        return version_from_download_links(page, tab);
+    }
+    None
+}
+
+fn parse_version_segments(version: &str) -> Option<Vec<u32>> {
+    let parts: Vec<&str> = version.split('.').collect();
+    if !(2..=4).contains(&parts.len()) {
+        return None;
+    }
+    parts
+        .into_iter()
+        .map(|part| part.parse::<u32>().ok())
+        .collect()
+}
+
+fn version_from_download_links<'a>(page: &'a str, tab: &str) -> Option<&'a str> {
+    let (host, path_prefix) = match tab {
+        "hub" => ("storage.googleapis.com", "/antigravity-public/antigravity-hub/"),
+        "ide" => ("edgedl.me.gvt1.com", "/edgedl/release2/j0qc3/antigravity/stable/"),
+        _ => return None,
+    };
+
+    let mut best: Option<(Vec<u32>, &'a str)> = None;
+    for chunk in page.split("href=\"").skip(1) {
+        let Some((raw, _)) = chunk.split_once('"') else {
+            continue;
+        };
+        let Ok(url) = Url::parse(raw) else {
+            continue;
+        };
+        if url.scheme() != "https"
+            || url.host_str() != Some(host)
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            continue;
+        }
+        let Some(after_prefix) = raw.split_once(path_prefix).map(|(_, rest)| rest) else {
+            continue;
+        };
+        let Some((build_dir, _)) = after_prefix.split_once('/') else {
+            continue;
+        };
+        let Some((ver, build_id)) = build_dir.split_once('-') else {
+            continue;
+        };
+        if build_id.is_empty() || !build_id.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Some(segs) = parse_version_segments(ver) else {
+            continue;
+        };
+        let is_newer = best
+            .as_ref()
+            .is_none_or(|(best_segs, _)| &segs > best_segs);
+        if is_newer {
+            best = Some((segs, ver));
+        }
+    }
+    best.map(|(_, ver)| ver)
 }
 
 fn numeric_version(version: &str) -> bool {
-    let parts: Vec<_> = version.split('.').collect();
-    (2..=4).contains(&parts.len()) && parts.into_iter().all(|part| part.parse::<u32>().is_ok())
+    parse_version_segments(version).is_some()
 }
 
 pub(crate) fn desktop_release(target: Target) -> Result<Release, String> {
@@ -138,5 +265,75 @@ mod tests {
         assert!(release_from_page(page, Target::App, "windows-x64").is_none());
         assert_eq!(release_from_page(page, Target::App, "windows-arm64").unwrap().version, "2.35.2");
         assert_eq!(release_from_page(page, Target::Ide, "windows-arm64").unwrap().version, "2.8.0");
+    }
+
+    #[test]
+    fn resolves_trailing_slash_changelog_chips_and_download_link_fallback() {
+        let astro_page = r#"
+            <a class="nav-version-chip" href="/docs/changelog/?tab=hub" title="View Antigravity App changelog" data-hub-latest-version>v2.41.1</a>
+            <a class="nav-version-chip" href="/docs/changelog/?tab=extensions&amp;ide=vscode" title="View Visual Studio Code Changelog">v1.14.0</a>
+            <a class="nav-version-chip" href="/docs/changelog/?tab=ide" title="View Antigravity IDE changelog" data-ide-latest-version>v2.10.0</a>
+            <a href="https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/linux-x64/Antigravity.tar.gz">Hub Linux</a>
+            <a href="https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-6030960702128128/windows-x64/Antigravity-x64.exe">Hub Win</a>
+            <a href="https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/2.10.0-5643617398816768/linux-x64/Antigravity%20IDE.tar.gz">IDE Linux</a>
+            <a href="https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/2.10.0-5643617398816768/windows-x64/Antigravity%20IDE.exe">IDE Win</a>
+        "#;
+        assert_eq!(page_version(astro_page, "hub"), Some("2.41.1"));
+        assert_eq!(page_version(astro_page, "ide"), Some("2.10.0"));
+        assert_eq!(
+            page_version(astro_page, "extensions&amp;ide=vscode"),
+            Some("1.14.0")
+        );
+        assert_eq!(
+            release_from_page(astro_page, Target::App, "linux-x64").unwrap().version,
+            "2.41.1"
+        );
+        assert_eq!(
+            release_from_page(astro_page, Target::App, "windows-x64").unwrap().version,
+            "2.41.1"
+        );
+        assert_eq!(
+            release_from_page(astro_page, Target::Ide, "linux-x64").unwrap().version,
+            "2.10.0"
+        );
+        assert_eq!(
+            release_from_page(astro_page, Target::Ide, "windows-x64").unwrap().version,
+            "2.10.0"
+        );
+
+        let links_only_page = r#"
+            <a href="https://evil.test/antigravity-public/antigravity-hub/9.99.9-1/linux-x64/Antigravity.tar.gz">Fake</a>
+            <a href="https://storage.googleapis.com/antigravity-public/antigravity-hub/2.40.0-111/linux-x64/Antigravity.tar.gz">Older</a>
+            <a href="https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.1-222/linux-x64/Antigravity.tar.gz">Newer</a>
+            <a href="https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/2.9.0-111/windows-x64/Antigravity%20IDE.exe">Older IDE</a>
+            <a href="https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/2.10.0-222/windows-x64/Antigravity%20IDE.exe">Newer IDE</a>
+        "#;
+        assert_eq!(page_version(links_only_page, "hub"), Some("2.41.1"));
+        assert_eq!(page_version(links_only_page, "ide"), Some("2.10.0"));
+        assert_eq!(
+            page_version(links_only_page, "extensions&amp;ide=vscode"),
+            None
+        );
+        assert_eq!(
+            release_from_page(links_only_page, Target::App, "linux-x64").unwrap().version,
+            "2.41.1"
+        );
+        assert_eq!(
+            release_from_page(links_only_page, Target::Ide, "windows-x64").unwrap().version,
+            "2.10.0"
+        );
+    }
+
+    #[test]
+    fn allows_only_official_https_download_redirects() {
+        assert!(is_allowed_download_redirect(
+            &Url::parse("https://antigravity.google:443/download/").unwrap()
+        ));
+        assert!(!is_allowed_download_redirect(
+            &Url::parse("http://antigravity.google/download/").unwrap()
+        ));
+        assert!(!is_allowed_download_redirect(
+            &Url::parse("https://evil.test/download/").unwrap()
+        ));
     }
 }

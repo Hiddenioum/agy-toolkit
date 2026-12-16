@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1] - 2026-12-16
+
+### Fixed
+
+- Fixed release and version detection for **Antigravity**, **Antigravity IDE**, and **VS Code Extension** after `https://antigravity.google/download` began redirecting (`301`) to `/download/` and changelog links moved to `/docs/changelog/?tab=...`.
+- Added strict same-host redirect handling (`antigravity.google` HTTPS only) and official download-link version extraction fallback so minor HTML changes do not break update detection or installer downloads.
+
 ## [0.2.0] - 2026-12-02
 
 ### Added
