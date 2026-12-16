@@ -183,6 +183,38 @@
       </div>
     </div>
   </div>
+  <div class="modal-backdrop" id="ag-migration-modal" hidden>
+    <div class="modal-dialog update-modal-dialog" role="alertdialog" aria-modal="true" aria-labelledby="ag-migration-title" aria-describedby="ag-migration-desc">
+      <div class="modal-body">
+        <span class="modal-icon" id="ag-migration-icon" aria-hidden="true"></span>
+        <div class="modal-copy">
+          <div class="update-modal-head">
+            <h3 class="modal-title" id="ag-migration-title">One-Time Setup Required</h3>
+            <span class="update-kind-pill is-optional" id="ag-migration-pill">User Install</span>
+          </div>
+          <p class="modal-message" id="ag-migration-desc"></p>
+          <ul class="migration-task-list" id="ag-migration-list"></ul>
+          <div class="update-progress-wrap" id="ag-migration-progress-wrap" hidden>
+            <div class="install-progress-head">
+              <span class="install-progress-phase" id="ag-migration-phase">Preparing migration…</span>
+              <span class="install-progress-stats" id="ag-migration-stats"></span>
+            </div>
+            <div class="install-progress-track">
+              <div class="install-progress-fill is-indeterminate" id="ag-migration-fill"></div>
+            </div>
+          </div>
+          <div class="modal-input-wrap" id="ag-migration-auth-wrap" hidden>
+            <input type="password" class="modal-password-input" id="ag-migration-password" placeholder="System password (sudo)" autocomplete="off" spellcheck="false">
+          </div>
+          <p class="modal-input-error" id="ag-migration-error" hidden></p>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="action" id="ag-migration-quit">Quit</button>
+        <button type="button" class="action primary" id="ag-migration-continue">Continue</button>
+      </div>
+    </div>
+  </div>
   <div class="ag-tooltip" id="ag-tooltip" role="tooltip" hidden></div>
 </div>
 </body>

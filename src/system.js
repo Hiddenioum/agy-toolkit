@@ -1,4 +1,5 @@
 import { promptPasswordModal } from './dialog.js';
+import { refreshInstallations } from './programs.js';
 
 const THEME_STORAGE_KEY = 'agy.theme';
 export const APP_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -6,10 +7,22 @@ export const APP_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const ELEVATION_REQUIRED_PREFIX = 'ELEVATION_REQUIRED:';
 const ELEVATION_INVALID_PREFIX = 'ELEVATION_INVALID_PASSWORD:';
 
+const INSTALL_KIND_LABELS = {
+  windows_nsis: 'Windows Setup',
+  linux_deb: 'Debian Package',
+  linux_rpm: 'RPM Package',
+  linux_app_image: 'AppImage',
+  linux_user_install: 'Linux User Install',
+  dev_build: 'Development Build',
+  manual_package: 'Manual Package',
+};
+
 let mediaQuery = null;
 let updateModalOpen = false;
 let updateInstalling = false;
 let stagingInFlight = false;
+let migrationModalOpen = false;
+let migrationRunning = false;
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -140,7 +153,7 @@ export function renderAboutPanel(ctx) {
       </div>
       <div class="about-meta-card">
         <span class="about-meta-label">Environment</span>
-        <span class="about-meta-value">${escapeHtml(about.environment)}</span>
+        <span class="about-meta-value" data-tooltip="${escapeHtml(INSTALL_KIND_LABELS[about.installKind] || about.environment)}">${escapeHtml(about.environment)}</span>
       </div>
     </div>
 
@@ -270,42 +283,48 @@ export async function quickRestartForUpdate(ctx) {
     return;
   }
 
-  updateInstalling = true;
-  syncUpdateDot(ctx);
-  if (ctx.state.active === 'about') renderAboutPanel(ctx);
+  let promptMsg = '';
+  let errorText = '';
+  let sudoPassword = null;
 
-  try {
-    await ctx.invoke('install_app_update', { sudoPassword: null });
-  } catch (rawErr) {
-    updateInstalling = false;
+  while (true) {
+    updateInstalling = true;
     syncUpdateDot(ctx);
     if (ctx.state.active === 'about') renderAboutPanel(ctx);
 
-    const msg = String(rawErr ?? '');
-    if (msg.startsWith(ELEVATION_REQUIRED_PREFIX) || msg.startsWith(ELEVATION_INVALID_PREFIX)) {
-      const promptMsg = msg.replace(ELEVATION_REQUIRED_PREFIX, '').replace(ELEVATION_INVALID_PREFIX, '').trim()
-        || 'Administrator privileges are required to install the AGY Toolkit update.';
-      await promptPasswordModal(ctx, {
+    try {
+      await ctx.invoke('install_app_update', { sudoPassword });
+      return;
+    } catch (rawErr) {
+      updateInstalling = false;
+      syncUpdateDot(ctx);
+      if (ctx.state.active === 'about') renderAboutPanel(ctx);
+
+      const msg = String(rawErr ?? '');
+      if (msg.startsWith(ELEVATION_REQUIRED_PREFIX)) {
+        promptMsg = msg.slice(ELEVATION_REQUIRED_PREFIX.length).trim()
+          || 'Administrator privileges are required to install the AGY Toolkit update.';
+        errorText = '';
+      } else if (msg.startsWith(ELEVATION_INVALID_PREFIX)) {
+        promptMsg = promptMsg
+          || 'Administrator privileges are required to install the AGY Toolkit update.';
+        errorText = msg.slice(ELEVATION_INVALID_PREFIX.length).trim()
+          || 'Incorrect password. Please try again.';
+      } else {
+        ctx.showTerminal(true);
+        ctx.log('App update failed: ' + msg, 'error');
+        return;
+      }
+
+      const entered = await promptPasswordModal(ctx, {
         title: `Update AGY Toolkit to v${info.latestVersion}`,
         message: promptMsg,
         confirmLabel: 'Update & Restart',
-        onSubmit: async password => {
-          updateInstalling = true;
-          syncUpdateDot(ctx);
-          try {
-            await ctx.invoke('install_app_update', { sudoPassword: password });
-          } catch (innerErr) {
-            updateInstalling = false;
-            syncUpdateDot(ctx);
-            throw innerErr;
-          }
-        },
+        errorText,
       });
-      return;
+      if (entered === null) return;
+      sudoPassword = entered;
     }
-
-    ctx.showTerminal(true);
-    ctx.log('App update failed: ' + msg, 'error');
   }
 }
 
@@ -342,6 +361,219 @@ function updateModalProgressDom(ctx, payload) {
     fillEl.classList.add('is-indeterminate');
     fillEl.style.width = '';
   }
+}
+
+function updateMigrationProgressDom(ctx, payload) {
+  const wrap = ctx.get('migration-progress-wrap');
+  const phaseEl = ctx.get('migration-phase');
+  const statsEl = ctx.get('migration-stats');
+  const fillEl = ctx.get('migration-fill');
+  if (!wrap || !phaseEl || !statsEl || !fillEl) return;
+
+  if (!payload || payload.done) {
+    if (!migrationRunning) wrap.hidden = true;
+    return;
+  }
+
+  wrap.hidden = false;
+  phaseEl.textContent = payload.phase || 'Migrating…';
+  statsEl.textContent = Number.isFinite(payload.percent) ? `${payload.percent}%` : '';
+
+  if (Number.isFinite(payload.percent)) {
+    fillEl.classList.remove('is-indeterminate');
+    fillEl.style.width = `${Math.max(0, Math.min(100, payload.percent))}%`;
+  } else {
+    fillEl.classList.add('is-indeterminate');
+    fillEl.style.width = '';
+  }
+}
+
+export function openMigrationModal(ctx, plan) {
+  if (!plan?.needed || migrationModalOpen) return;
+  const modal = ctx.get('migration-modal');
+  const iconEl = ctx.get('migration-icon');
+  const descEl = ctx.get('migration-desc');
+  const listEl = ctx.get('migration-list');
+  const progressWrap = ctx.get('migration-progress-wrap');
+  const authWrap = ctx.get('migration-auth-wrap');
+  const pwInput = ctx.get('migration-password');
+  const errorEl = ctx.get('migration-error');
+  const quitBtn = ctx.get('migration-quit');
+  const continueBtn = ctx.get('migration-continue');
+  if (!modal || !listEl) return;
+
+  migrationModalOpen = true;
+  migrationRunning = false;
+
+  iconEl.dataset.tone = 'info';
+  iconEl.innerHTML = ctx.icon('info');
+  descEl.textContent = plan.summary
+    || 'AGY Toolkit will move installations into your user directory (~/.local) so future updates run without a password.';
+
+  listEl.replaceChildren();
+  for (const item of plan.items || []) {
+    const li = document.createElement('li');
+    li.className = 'migration-task-item';
+
+    const head = document.createElement('div');
+    head.className = 'migration-task-head';
+
+    const title = document.createElement('span');
+    title.className = 'migration-task-title';
+    title.textContent = item.title || 'Move installation';
+    head.append(title);
+
+    if (item.willCloseRunning) {
+      const badge = document.createElement('span');
+      badge.className = 'migration-task-badge';
+      badge.textContent = 'Will close app';
+      head.append(badge);
+    }
+
+    const detail = document.createElement('span');
+    detail.className = 'migration-task-detail';
+    detail.textContent = item.detail || '';
+
+    li.append(head, detail);
+    listEl.append(li);
+  }
+
+  progressWrap.hidden = true;
+  authWrap.hidden = !plan.requiresPassword;
+  pwInput.value = '';
+  pwInput.classList.remove('has-error');
+  errorEl.textContent = '';
+  errorEl.hidden = true;
+  quitBtn.disabled = false;
+  continueBtn.disabled = false;
+  continueBtn.textContent = 'Continue';
+
+  modal.hidden = false;
+  if (plan.requiresPassword) {
+    pwInput.focus();
+  } else {
+    continueBtn.focus();
+  }
+
+  const cleanup = () => {
+    document.removeEventListener('keydown', onKeyDown, true);
+    quitBtn.removeEventListener('click', onQuit);
+    continueBtn.removeEventListener('click', onContinue);
+    pwInput.removeEventListener('input', onPwInput);
+  };
+
+  const startMigration = async () => {
+    if (migrationRunning) return;
+    let sudoPassword = null;
+    if (!authWrap.hidden) {
+      sudoPassword = pwInput.value;
+      if (!sudoPassword) {
+        errorEl.textContent = 'Please enter your system password to continue.';
+        errorEl.hidden = false;
+        pwInput.classList.add('has-error');
+        pwInput.focus();
+        return;
+      }
+    }
+
+    errorEl.hidden = true;
+    pwInput.classList.remove('has-error');
+    migrationRunning = true;
+    quitBtn.disabled = true;
+    continueBtn.disabled = true;
+    continueBtn.textContent = 'Migrating…';
+    updateMigrationProgressDom(ctx, { phase: 'Preparing migration…', percent: null, done: false });
+
+    try {
+      const outcome = await ctx.invoke('run_migration', { sudoPassword });
+      migrationRunning = false;
+      cleanup();
+      migrationModalOpen = false;
+      modal.hidden = true;
+      if (outcome && !outcome.restarted) {
+        if (outcome.summary) ctx.log(outcome.summary, 'ok');
+        await refreshInstallations(ctx);
+        setTimeout(() => {
+          void checkAppUpdates(ctx, { manual: false });
+        }, 400);
+      }
+    } catch (rawErr) {
+      migrationRunning = false;
+      progressWrap.hidden = true;
+      quitBtn.disabled = false;
+      continueBtn.disabled = false;
+      continueBtn.textContent = 'Continue';
+
+      const msg = String(rawErr ?? '');
+      if (msg.startsWith(ELEVATION_REQUIRED_PREFIX)) {
+        authWrap.hidden = false;
+        errorEl.textContent = msg.slice(ELEVATION_REQUIRED_PREFIX.length).trim()
+          || 'Administrator privileges are required once to remove old system installations.';
+        errorEl.hidden = false;
+        pwInput.value = '';
+        pwInput.focus();
+        return;
+      }
+      if (msg.startsWith(ELEVATION_INVALID_PREFIX)) {
+        authWrap.hidden = false;
+        errorEl.textContent = msg.slice(ELEVATION_INVALID_PREFIX.length).trim()
+          || 'Incorrect password. Please try again.';
+        errorEl.hidden = false;
+        pwInput.classList.add('has-error');
+        pwInput.select();
+        pwInput.focus();
+        return;
+      }
+
+      errorEl.textContent = msg || 'Migration failed.';
+      errorEl.hidden = false;
+      ctx.log('Migration failed: ' + msg, 'error');
+    }
+  };
+
+  const onQuit = () => {
+    if (!migrationRunning) {
+      void ctx.invoke('quit_application');
+    }
+  };
+
+  const onContinue = () => {
+    void startMigration();
+  };
+
+  const onPwInput = () => {
+    if (!errorEl.hidden) {
+      errorEl.hidden = true;
+      pwInput.classList.remove('has-error');
+    }
+  };
+
+  const onKeyDown = event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+    } else if (event.key === 'Enter' && document.activeElement === pwInput) {
+      event.preventDefault();
+      event.stopPropagation();
+      void startMigration();
+    } else if (event.key === 'Tab') {
+      const focusable = [!authWrap.hidden ? pwInput : null, quitBtn, continueBtn]
+        .filter(el => el && !el.disabled);
+      if (!focusable.length) return;
+      const idx = focusable.indexOf(document.activeElement);
+      event.preventDefault();
+      const next = event.shiftKey
+        ? (idx <= 0 ? focusable.length - 1 : idx - 1)
+        : (idx < 0 || idx >= focusable.length - 1 ? 0 : idx + 1);
+      focusable[next].focus();
+    }
+  };
+
+  cleanup();
+  document.addEventListener('keydown', onKeyDown, true);
+  quitBtn.addEventListener('click', onQuit);
+  continueBtn.addEventListener('click', onContinue);
+  pwInput.addEventListener('input', onPwInput);
 }
 
 export function openAppUpdateModal(ctx, info) {
@@ -589,6 +821,9 @@ export async function initSystem(ctx) {
     window.__TAURI__.event.listen('app-update-progress', event => {
       updateModalProgressDom(ctx, event?.payload);
     });
+    window.__TAURI__.event.listen('migration-progress', event => {
+      updateMigrationProgressDom(ctx, event?.payload);
+    });
     window.__TAURI__.event.listen('app-update-ready', event => {
       if (event?.payload) {
         ctx.state.appUpdate = event.payload;
@@ -603,11 +838,18 @@ export async function initSystem(ctx) {
     if (ctx.state.active === 'about') renderAboutPanel(ctx);
   } catch {}
 
-  setTimeout(() => {
-    void checkAppUpdates(ctx, { manual: false });
-  }, 1100);
+  const migPlan = await ctx.invoke('check_migration_plan').catch(() => null);
+  if (migPlan?.needed) {
+    openMigrationModal(ctx, migPlan);
+  } else {
+    setTimeout(() => {
+      void checkAppUpdates(ctx, { manual: false });
+    }, 1100);
+  }
 
   setInterval(() => {
-    void checkAppUpdates(ctx, { manual: false });
+    if (!migrationModalOpen) {
+      void checkAppUpdates(ctx, { manual: false });
+    }
   }, APP_UPDATE_INTERVAL_MS);
 }

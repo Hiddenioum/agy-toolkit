@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0] - 2026-12-16
+
+### Added
+
+- Added passwordless Linux User Install (`~/.local/opt/agy-toolkit`) with `.tar.gz` silent background self-updates, one-click `Restart to update`, and automatic apply-on-exit (matching Windows and `AppImage`), plus `install.sh` for clean one-line installation.
+- Added a one-time guided Linux migration dialog that detects existing system packages (`.deb` / `.rpm`) and non-user installations of **Antigravity**, **Antigravity IDE**, and **Antigravity CLI**, transparently lists every move, moves them cleanly into `~/.local`, removes the old system locations, and restarts into the passwordless user install.
+
+### Fixed
+
+- Fixed the `Restart to update` quick-update password prompt in `src/system.js` where `promptPasswordModal`'s password was ignored via an unused callback instead of awaiting its return value.
+
 ## [0.2.1] - 2026-12-16
 
 ### Fixed

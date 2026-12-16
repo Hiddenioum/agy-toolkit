@@ -1,5 +1,6 @@
 pub mod discovery;
 pub mod installs;
+pub mod migration;
 pub mod net;
 pub mod patches;
 pub mod profiles;
@@ -632,6 +633,28 @@ fn quit_application(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+#[tauri::command]
+async fn check_migration_plan() -> Result<migration::MigrationPlan, String> {
+    tauri::async_runtime::spawn_blocking(migration::check_plan)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn run_migration(
+    app: tauri::AppHandle,
+    sudo_password: Option<String>,
+) -> Result<migration::MigrationOutcome, String> {
+    if let Some(tracker) = app.try_state::<Arc<WindowTracker>>() {
+        tracker.flush_now();
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        migration::run_migration(&app, sudo_password.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 pub fn print_installations() {
     println!(
         "{}",
@@ -815,6 +838,8 @@ pub fn run() {
             prepare_app_update,
             install_app_update,
             quit_application,
+            check_migration_plan,
+            run_migration,
         ])
         .build(tauri::generate_context!())
         .expect("build AGY Toolkit")

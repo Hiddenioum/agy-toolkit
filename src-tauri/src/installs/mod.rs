@@ -1,7 +1,7 @@
 pub mod cli;
 pub mod downloader;
 #[cfg(target_os = "linux")]
-mod linux;
+pub(crate) mod linux;
 #[cfg(target_os = "linux")]
 pub mod privilege;
 #[cfg(windows)]

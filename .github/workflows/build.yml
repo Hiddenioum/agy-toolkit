@@ -139,10 +139,12 @@ jobs:
           import json
           import os
           import shutil
+          import tarfile
           from pathlib import Path
 
           version = json.loads(Path('src-tauri/tauri.conf.json').read_text(encoding='utf-8'))['version']
-          bundle_root = Path(os.environ['CARGO_TARGET_DIR'], os.environ['TARGET'], 'release', 'bundle')
+          release_dir = Path(os.environ['CARGO_TARGET_DIR'], os.environ['TARGET'], 'release')
+          bundle_root = release_dir / 'bundle'
           arch = os.environ['ARCH_TAG']
           output = Path('artifacts')
           output.mkdir(exist_ok=True)
@@ -171,6 +173,26 @@ jobs:
               digest = hashlib.sha256(dst.read_bytes()).hexdigest()
               records[key] = {'filename': clean_name, 'sha256': digest}
               checksum_lines.append(f'{digest}  {clean_name}')
+
+          if os.environ['RUNNER_OS'] == 'Linux':
+              raw_bin = release_dir / 'agy-toolkit'
+              icon_png = Path('src-tauri/icons/128x128.png')
+              if not raw_bin.is_file():
+                  raise SystemExit(f'Expected release binary at {raw_bin}')
+              tar_name = f'agy-toolkit-linux-{arch}.tar.gz'
+              tar_dst = output / tar_name
+              with tarfile.open(tar_dst, 'w:gz') as tf:
+                  b_info = tf.gettarinfo(str(raw_bin), arcname='agy-toolkit/agy-toolkit')
+                  b_info.mode = 0o755
+                  with raw_bin.open('rb') as bf:
+                      tf.addfile(b_info, bf)
+                  i_info = tf.gettarinfo(str(icon_png), arcname='agy-toolkit/icon.png')
+                  i_info.mode = 0o644
+                  with icon_png.open('rb') as inf:
+                      tf.addfile(i_info, inf)
+              digest = hashlib.sha256(tar_dst.read_bytes()).hexdigest()
+              records[f'linux-{key_arch}-tarball'] = {'filename': tar_name, 'sha256': digest}
+              checksum_lines.append(f'{digest}  {tar_name}')
 
           (output / 'platform-manifest.json').write_text(json.dumps(records, indent=2) + '\n', encoding='utf-8')
           (output / 'SHA256SUMS.part').write_text('\n'.join(checksum_lines) + '\n', encoding='utf-8')
@@ -332,8 +354,8 @@ jobs:
           latest_doc = {
               'version': version,
               'published_at': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-              'mandatory': False,
-              'min_supported_version': '0.1.2',
+              'mandatory': True,
+              'min_supported_version': '0.3.0',
               'notes': updater_notes,
               'platforms': platforms,
           }

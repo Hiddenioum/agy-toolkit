@@ -33,6 +33,9 @@ pub const DEFAULT_UPDATER_PUBKEY_HEX: &str = "";
 const MAX_UPDATE_BYTES: u64 = 250 * 1024 * 1024;
 const CHECK_CACHE_TTL: Duration = Duration::from_secs(300);
 
+#[cfg(target_os = "linux")]
+const EMBEDDED_APP_ICON_PNG: &[u8] = include_bytes!("../icons/128x128.png");
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallKind {
@@ -40,6 +43,7 @@ pub enum InstallKind {
     LinuxDeb,
     LinuxRpm,
     LinuxAppImage,
+    LinuxUserInstall,
     DevBuild,
     ManualPackage,
 }
@@ -147,6 +151,8 @@ pub fn install_kind_requires_password(kind: InstallKind) -> bool {
             InstallKind::LinuxAppImage => std::env::var_os("APPIMAGE")
                 .map(PathBuf::from)
                 .is_some_and(|p| !crate::installs::privilege::can_unlink_or_replace_in_parent(&p)),
+            InstallKind::LinuxUserInstall => resolved_current_exe()
+                .is_some_and(|p| !crate::installs::privilege::can_unlink_or_replace_in_parent(&p)),
             _ => false,
         }
     }
@@ -155,6 +161,77 @@ pub fn install_kind_requires_password(kind: InstallKind) -> bool {
         let _ = kind;
         false
     }
+}
+
+#[cfg(target_os = "linux")]
+fn resolved_current_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let raw = exe.to_string_lossy();
+    Some(
+        raw.strip_suffix(" (deleted)")
+            .map(PathBuf::from)
+            .unwrap_or(exe),
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub fn user_install_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    Some(home.join(".local/opt/agy-toolkit"))
+}
+
+#[cfg(target_os = "linux")]
+pub fn write_user_desktop_assets(install_dir: &Path, home: &Path) -> Result<(), String> {
+    use std::os::unix::fs::symlink;
+
+    let icon_in_dir = install_dir.join("icon.png");
+    fs::write(&icon_in_dir, EMBEDDED_APP_ICON_PNG)
+        .map_err(|e| format!("Could not write app icon in {}: {e}", install_dir.display()))?;
+
+    let hicolor_dir = home.join(".local/share/icons/hicolor/128x128/apps");
+    fs::create_dir_all(&hicolor_dir)
+        .map_err(|e| format!("Could not create {}: {e}", hicolor_dir.display()))?;
+    fs::write(hicolor_dir.join("agy-toolkit.png"), EMBEDDED_APP_ICON_PNG)
+        .map_err(|e| format!("Could not write desktop icon: {e}"))?;
+
+    let bin_dir = home.join(".local/bin");
+    fs::create_dir_all(&bin_dir)
+        .map_err(|e| format!("Could not create {}: {e}", bin_dir.display()))?;
+    let bin_link = bin_dir.join("agy-toolkit");
+    if bin_link.symlink_metadata().is_ok() {
+        let _ = fs::remove_file(&bin_link);
+    }
+    symlink(install_dir.join("agy-toolkit"), &bin_link)
+        .map_err(|e| format!("Could not create launcher link {}: {e}", bin_link.display()))?;
+
+    let apps_dir = home.join(".local/share/applications");
+    fs::create_dir_all(&apps_dir)
+        .map_err(|e| format!("Could not create {}: {e}", apps_dir.display()))?;
+    let exec_path = install_dir.join("agy-toolkit");
+    let desktop_entry = format!(
+        "[Desktop Entry]\nCategories=Development;\nComment=Desktop manager for Antigravity installations, patches, and accounts\nExec={}\nStartupWMClass=agy-toolkit\nIcon={}\nName=AGY Toolkit\nTerminal=false\nType=Application\n",
+        exec_path.display(),
+        icon_in_dir.display()
+    );
+    let desktop_file = apps_dir.join("AGY Toolkit.desktop");
+    fs::write(&desktop_file, desktop_entry)
+        .map_err(|e| format!("Could not write {}: {e}", desktop_file.display()))?;
+
+    let _ = Command::new("update-desktop-database")
+        .arg(&apps_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = Command::new("gtk-update-icon-cache")
+        .args(["-f", "-t"])
+        .arg(home.join(".local/share/icons/hicolor"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    Ok(())
 }
 
 pub fn current_version() -> &'static str {
@@ -186,6 +263,7 @@ pub fn detect_install_kind() -> InstallKind {
             "deb" => return InstallKind::LinuxDeb,
             "rpm" => return InstallKind::LinuxRpm,
             "appimage" => return InstallKind::LinuxAppImage,
+            "user" | "tarball" => return InstallKind::LinuxUserInstall,
             "nsis" | "windows" => return InstallKind::WindowsNsis,
             _ => {}
         }
@@ -218,12 +296,27 @@ pub fn detect_install_kind() -> InstallKind {
         {
             return InstallKind::LinuxAppImage;
         }
-        if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe) = resolved_current_exe() {
+            let exe_canon = exe.canonicalize().unwrap_or_else(|_| exe.clone());
+            if let Some(user_dir) = user_install_dir() {
+                let user_canon = user_dir.canonicalize().unwrap_or(user_dir);
+                if exe.starts_with(&user_canon) || exe_canon.starts_with(&user_canon) {
+                    return InstallKind::LinuxUserInstall;
+                }
+            }
             if command_succeeds("dpkg", &["-S", &exe.to_string_lossy()]) {
                 return InstallKind::LinuxDeb;
             }
             if command_succeeds("rpm", &["-qf", &exe.to_string_lossy()]) {
                 return InstallKind::LinuxRpm;
+            }
+            if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+                let home_local = home.join(".local");
+                if exe_canon.starts_with(&home_local)
+                    && crate::installs::privilege::can_unlink_or_replace_in_parent(&exe)
+                {
+                    return InstallKind::LinuxUserInstall;
+                }
             }
         }
         if Path::new("/etc/debian_version").is_file() && command_exists("dpkg") {
@@ -282,6 +375,8 @@ fn platform_lookup_keys(kind: InstallKind) -> &'static [&'static str] {
         (InstallKind::WindowsNsis, true) => &["windows-aarch64-nsis", "windows-arm64-nsis"],
         (InstallKind::LinuxAppImage, false) => &["linux-x86_64-appimage", "linux-x86_64"],
         (InstallKind::LinuxAppImage, true) => &["linux-aarch64-appimage", "linux-arm64-appimage"],
+        (InstallKind::LinuxUserInstall, false) => &["linux-x86_64-tarball", "linux-x86_64-user"],
+        (InstallKind::LinuxUserInstall, true) => &["linux-aarch64-tarball", "linux-arm64-tarball"],
         (InstallKind::LinuxDeb, false) => &["linux-x86_64-deb", "linux-x86_64"],
         (InstallKind::LinuxDeb, true) => &["linux-aarch64-deb", "linux-arm64-deb"],
         (InstallKind::LinuxRpm, false) => &["linux-x86_64-rpm"],
@@ -291,6 +386,7 @@ fn platform_lookup_keys(kind: InstallKind) -> &'static [&'static str] {
                 &["windows-x86_64-nsis", "windows-x86_64"]
             } else {
                 &[
+                    "linux-x86_64-tarball",
                     "linux-x86_64-deb",
                     "linux-x86_64-appimage",
                     "linux-x86_64-rpm",
@@ -302,6 +398,7 @@ fn platform_lookup_keys(kind: InstallKind) -> &'static [&'static str] {
                 &["windows-aarch64-nsis", "windows-arm64-nsis"]
             } else {
                 &[
+                    "linux-aarch64-tarball",
                     "linux-aarch64-deb",
                     "linux-aarch64-appimage",
                     "linux-aarch64-rpm",
@@ -309,11 +406,13 @@ fn platform_lookup_keys(kind: InstallKind) -> &'static [&'static str] {
             }
         }
         (InstallKind::ManualPackage, false) => &[
+            "linux-x86_64-tarball",
             "linux-x86_64-appimage",
             "linux-x86_64-deb",
             "linux-x86_64-rpm",
         ],
         (InstallKind::ManualPackage, true) => &[
+            "linux-aarch64-tarball",
             "linux-aarch64-appimage",
             "linux-aarch64-deb",
             "linux-aarch64-rpm",
@@ -365,6 +464,7 @@ pub fn evaluate_manifest(
                 | InstallKind::LinuxDeb
                 | InstallKind::LinuxRpm
                 | InstallKind::LinuxAppImage
+                | InstallKind::LinuxUserInstall
         );
 
     Ok(AppUpdateInfo {
@@ -936,6 +1036,95 @@ pub fn apply_staged_update_on_exit() {
             }
         }
     }
+
+    #[cfg(target_os = "linux")]
+    if pending.kind == InstallKind::LinuxUserInstall {
+        if let Some(target_exe) = resolved_current_exe() {
+            if crate::installs::privilege::can_unlink_or_replace_in_parent(&target_exe) {
+                let _ = apply_linux_user_tarball(&pending.package_path, &target_exe);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn apply_linux_user_tarball(package_path: &Path, target_exe: &Path) -> Result<(), String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    apply_linux_user_tarball_with_home(package_path, target_exe, home.as_deref())
+}
+
+#[cfg(target_os = "linux")]
+fn apply_linux_user_tarball_with_home(
+    package_path: &Path,
+    target_exe: &Path,
+    desktop_home: Option<&Path>,
+) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let target_dir = target_exe
+        .parent()
+        .ok_or("Invalid AGY Toolkit installation directory.")?;
+    fs::create_dir_all(target_dir)
+        .map_err(|e| format!("Could not prepare {}: {e}", target_dir.display()))?;
+
+    let tmp = tempfile::tempdir_in(target_dir)
+        .map_err(|e| format!("Could not stage update in {}: {e}", target_dir.display()))?;
+    let status = Command::new("tar")
+        .args([
+            "--extract",
+            "--no-same-owner",
+            "--no-same-permissions",
+            "--file",
+        ])
+        .arg(package_path)
+        .arg("--directory")
+        .arg(tmp.path())
+        .env_remove("TAR_OPTIONS")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("Could not run tar for self-update: {e}"))?;
+    if !status.status.success() {
+        return Err(format!(
+            "Could not extract update archive: {}",
+            String::from_utf8_lossy(&status.stderr).trim()
+        ));
+    }
+
+    let nested_dir = tmp.path().join("agy-toolkit");
+    let extracted_bin = if nested_dir.join("agy-toolkit").is_file() {
+        nested_dir.join("agy-toolkit")
+    } else if nested_dir.is_file() {
+        nested_dir.clone()
+    } else if tmp.path().join("agy-toolkit").is_file() {
+        tmp.path().join("agy-toolkit")
+    } else {
+        return Err("Update archive did not contain the agy-toolkit executable.".into());
+    };
+
+    let mut magic = [0u8; 4];
+    let mut f = File::open(&extracted_bin).map_err(|e| e.to_string())?;
+    let n = f.read(&mut magic).map_err(|e| e.to_string())?;
+    if n < 4 || &magic != b"\x7fELF" {
+        return Err("Extracted update binary is not a valid Linux ELF executable.".into());
+    }
+
+    fs::set_permissions(&extracted_bin, fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("Could not mark updated binary executable: {e}"))?;
+    fs::rename(&extracted_bin, target_exe)
+        .map_err(|e| format!("Could not replace {}: {e}", target_exe.display()))?;
+
+    let extracted_icon = nested_dir.join("icon.png");
+    if extracted_icon.is_file() {
+        let _ = fs::rename(&extracted_icon, target_dir.join("icon.png"));
+    }
+    if let Some(home) = desktop_home {
+        let _ = write_user_desktop_assets(target_dir, home);
+    }
+
+    let _ = fs::remove_file(package_path);
+    Ok(())
 }
 
 pub fn install_update(app: &AppHandle, sudo_password: Option<&str>) -> Result<(), String> {
@@ -988,6 +1177,21 @@ pub fn install_update(app: &AppHandle, sudo_password: Option<&str>) -> Result<()
                     &format!(
                         "Administrator privileges are required to update {}.",
                         appimage_path.display()
+                    ),
+                )?)
+            }
+        }
+        InstallKind::LinuxUserInstall => {
+            let target_exe = resolved_current_exe()
+                .ok_or("Could not resolve current AGY Toolkit executable path.")?;
+            if crate::installs::privilege::can_unlink_or_replace_in_parent(&target_exe) {
+                None
+            } else {
+                Some(crate::installs::privilege::verify_elevation(
+                    sudo_password,
+                    &format!(
+                        "Administrator privileges are required to update {}.",
+                        target_exe.display()
                     ),
                 )?)
             }
@@ -1165,6 +1369,32 @@ fn apply_linux_and_restart(
                 "RPM package update",
             )?;
             let _ = fs::remove_file(package_path);
+            current_exe
+        }
+        InstallKind::LinuxUserInstall => {
+            if let Some(method) = auth {
+                crate::installs::privilege::run_elevated_sh(
+                    method,
+                    sudo_password,
+                    r#"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+tar --extract --no-same-owner --no-same-permissions --file "$1" --directory "$tmp"
+if [ -f "$tmp/agy-toolkit/agy-toolkit" ]; then
+    install -m 0755 -- "$tmp/agy-toolkit/agy-toolkit" "$2"
+elif [ -f "$tmp/agy-toolkit" ]; then
+    install -m 0755 -- "$tmp/agy-toolkit" "$2"
+else
+    exit 1
+fi
+"#,
+                    &[package_path.as_os_str(), current_exe.as_os_str()],
+                    "User tarball update",
+                )?;
+                let _ = fs::remove_file(package_path);
+            } else {
+                apply_linux_user_tarball(package_path, &current_exe)?;
+            }
             current_exe
         }
         _ => return Err("Unsupported Linux installation kind for in-place update.".into()),
@@ -1433,5 +1663,74 @@ mod tests {
         std::env::remove_var("AGY_TEST_UPDATE_URL");
         std::env::remove_var("AGY_TEST_INSTALL_KIND");
         let _ = server.join();
+    }
+
+    #[test]
+    fn evaluates_linux_user_install_as_passwordless_self_update() {
+        let mut platforms = BTreeMap::new();
+        for key in ["linux-x86_64-tarball", "linux-aarch64-tarball"] {
+            platforms.insert(
+                key.into(),
+                PlatformAsset {
+                    url: "https://github.com/Hiddenioum/agy-toolkit/releases/download/v9.9.0/agy-toolkit-linux-x64.tar.gz".into(),
+                    sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+                    sig: None,
+                },
+            );
+        }
+        let manifest = ReleaseManifest {
+            version: "v9.9.0".into(),
+            published_at: None,
+            mandatory: false,
+            min_supported_version: None,
+            notes: None,
+            platforms,
+        };
+        let info = evaluate_manifest("0.3.0", InstallKind::LinuxUserInstall, &manifest).unwrap();
+        assert!(info.update_available);
+        assert!(info.can_self_install);
+        assert!(!info.mandatory);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn applies_linux_user_tarball_atomically() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pkg_root = dir.path().join("pkg-src/agy-toolkit");
+        fs::create_dir_all(&pkg_root).unwrap();
+        let new_bin = pkg_root.join("agy-toolkit");
+        fs::write(&new_bin, b"\x7fELF_updated_binary_payload").unwrap();
+        fs::set_permissions(&new_bin, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let archive = dir.path().join("agy-toolkit-linux-x64.tar.gz");
+        let status = Command::new("tar")
+            .args(["--create", "--gzip", "--file"])
+            .arg(&archive)
+            .arg("--directory")
+            .arg(dir.path().join("pkg-src"))
+            .arg("agy-toolkit")
+            .env_remove("TAR_OPTIONS")
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let target_dir = dir.path().join("installed");
+        fs::create_dir_all(&target_dir).unwrap();
+        let target_exe = target_dir.join("agy-toolkit");
+        fs::write(&target_exe, b"\x7fELF_old_binary").unwrap();
+
+        let fake_home = dir.path().join("home");
+        fs::create_dir_all(&fake_home).unwrap();
+        apply_linux_user_tarball_with_home(&archive, &target_exe, Some(&fake_home)).unwrap();
+        assert_eq!(fs::read(&target_exe).unwrap(), b"\x7fELF_updated_binary_payload");
+        let mode = fs::metadata(&target_exe).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+        assert!(!archive.exists());
+        assert!(fake_home.join(".local/bin/agy-toolkit").symlink_metadata().is_ok());
+        assert!(fake_home
+            .join(".local/share/applications/AGY Toolkit.desktop")
+            .is_file());
     }
 }

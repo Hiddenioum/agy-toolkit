@@ -501,7 +501,7 @@ fi
     )
 }
 
-fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
+pub(crate) fn copy_tree(src: &Path, dst: &Path) -> io::Result<()> {
     let meta = src.symlink_metadata()?;
     if meta.is_symlink() {
         let target = fs::read_link(src)?;
@@ -577,6 +577,176 @@ fn ensure_user_shortcuts(
             }
         }
     }
+}
+
+pub(crate) fn has_running_in_dir(path: &Path) -> bool {
+    !running_pids(path).is_empty()
+}
+
+pub(crate) fn stop_running_in_dir(path: &Path) {
+    let pids = running_pids(path);
+    if !pids.is_empty() {
+        terminate_pids(&pids, path);
+    }
+}
+
+pub(crate) fn write_desktop_user_shortcuts(
+    destination: &Path,
+    slug: &str,
+    display_name: &str,
+    bin_name: &str,
+) {
+    let Some(home) = home_dir() else {
+        return;
+    };
+    let apps_dir = home.join(".local/share/applications");
+    if fs::create_dir_all(&apps_dir).is_ok() {
+        let exec_path = destination.join(bin_name);
+        let exec_str = if exec_path.to_string_lossy().contains(' ') {
+            format!("\"{}\" %U", exec_path.display())
+        } else {
+            format!("{} %U", exec_path.display())
+        };
+        let icon_val = find_bundled_icon(destination, slug)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| slug.to_owned());
+        let categories = if slug == "antigravity-ide" {
+            "Development;IDE;"
+        } else {
+            "Development;"
+        };
+        let content = format!(
+            "[Desktop Entry]\nVersion=1.0\nName={display_name}\nComment=Agentic Development Platform\nExec={exec_str}\nIcon={icon_val}\nTerminal=false\nType=Application\nCategories={categories}\nStartupWMClass={slug}\nMimeType=x-scheme-handler/{slug};\n"
+        );
+        let _ = fs::write(apps_dir.join(format!("{slug}.desktop")), content);
+    }
+
+    let bin_dir = home.join(".local/bin");
+    if fs::create_dir_all(&bin_dir).is_ok() {
+        let link_path = bin_dir.join(bin_name);
+        if link_path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_symlink())
+        {
+            let _ = fs::remove_file(&link_path);
+        }
+        if link_path.symlink_metadata().is_err() {
+            let _ = symlink(destination.join(bin_name), link_path);
+        }
+    }
+}
+
+pub(crate) fn desktop_install_removal_needs_root(destination: &Path) -> bool {
+    if system_owning_package(destination).is_some() {
+        return true;
+    }
+    if !can_unlink_or_replace_in_parent(destination) || !is_tree_writable_by_user(destination) {
+        return true;
+    }
+    find_matching_desktop_files(destination)
+        .into_iter()
+        .chain(find_matching_symlinks(destination))
+        .any(|item| !can_unlink_or_replace_in_parent(&item))
+}
+
+pub(crate) fn remove_desktop_install_at(
+    destination: &Path,
+    slug: &str,
+    display_name: &str,
+    auth: Option<AuthMethod>,
+    sudo_password: Option<&str>,
+) -> Result<(), String> {
+    if destination.parent().is_none() || destination == Path::new("/") {
+        return Err("Refused to remove unsafe root directory.".into());
+    }
+
+    let sys_pkg = system_owning_package(destination);
+    let shortcuts = find_matching_desktop_files(destination);
+    let symlinks = find_matching_symlinks(destination);
+    let dest_needs_root =
+        !can_unlink_or_replace_in_parent(destination) || !is_tree_writable_by_user(destination);
+
+    let mut user_files = Vec::new();
+    let mut root_files = Vec::new();
+    for item in shortcuts.into_iter().chain(symlinks) {
+        if can_unlink_or_replace_in_parent(&item) {
+            user_files.push(item);
+        } else {
+            root_files.push(item);
+        }
+    }
+
+    for file in &user_files {
+        let _ = fs::remove_file(file);
+    }
+
+    let needs_elevation = sys_pkg.is_some() || dest_needs_root || !root_files.is_empty();
+    if needs_elevation {
+        let method = auth.ok_or_else(|| {
+            format!(
+                "Administrator privileges are required to remove old {display_name} files at {}.",
+                destination.display()
+            )
+        })?;
+        let (mgr_tag, pkg_arg) = sys_pkg
+            .map(|(m, p)| (m.as_tag(), p))
+            .unwrap_or(("", String::new()));
+        let dest_arg = if dest_needs_root || !pkg_arg.is_empty() {
+            destination.as_os_str().to_os_string()
+        } else {
+            OsString::new()
+        };
+
+        if !dest_needs_root && destination.exists() {
+            fs::remove_dir_all(destination)
+                .map_err(|e| format!("Could not remove {}: {e}", destination.display()))?;
+        }
+
+        let mut args: Vec<OsString> = vec![
+            OsString::from(mgr_tag),
+            OsString::from(&pkg_arg),
+            dest_arg,
+        ];
+        args.extend(root_files.iter().map(|p| p.as_os_str().to_os_string()));
+        let arg_refs: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
+
+        let script = r#"
+mgr="$1"
+pkg="$2"
+dest="$3"
+shift 3
+if [ -n "$pkg" ]; then
+    case "$mgr" in
+        dpkg) DEBIAN_FRONTEND=noninteractive dpkg --remove "$pkg" >/dev/null 2>&1 || true ;;
+        rpm) rpm -e "$pkg" >/dev/null 2>&1 || true ;;
+        pacman) pacman -R --noconfirm "$pkg" >/dev/null 2>&1 || true ;;
+    esac
+fi
+if [ -n "$dest" ] && [ "$dest" != "/" ] && [ -e "$dest" ]; then
+    rm -rf -- "$dest"
+fi
+if [ "$#" -gt 0 ]; then
+    rm -f -- "$@"
+fi
+"#;
+        privilege::run_elevated_sh(
+            method,
+            sudo_password,
+            script,
+            &arg_refs,
+            &format!("remove old {display_name}"),
+        )?;
+    } else if destination.exists() {
+        fs::remove_dir_all(destination)
+            .map_err(|e| format!("Could not remove {}: {e}", destination.display()))?;
+    }
+
+    if let Some(parent) = destination.parent() {
+        if is_dir_writable(parent) {
+            let _ = fs::remove_dir_all(parent.join(format!(".{slug}.agy-backup")));
+        }
+    }
+    Ok(())
 }
 
 fn find_matching_desktop_files(destination: &Path) -> Vec<PathBuf> {

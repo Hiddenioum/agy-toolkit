@@ -2209,6 +2209,58 @@ html, body {
   margin-top: 12px;
 }
 
+#agy-workbench .migration-task-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+#agy-workbench .migration-task-item {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(0, 0, 0, .24);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+#agy-workbench .migration-task-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#agy-workbench .migration-task-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+#agy-workbench .migration-task-detail {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+#agy-workbench .migration-task-badge {
+  flex: none;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: #f48771;
+  background: rgba(244, 135, 113, .14);
+  border: 1px solid rgba(244, 135, 113, .3);
+}
+
 /* Light Theme — VS Code Light Modern Palette */
 #agy-workbench[data-resolved-theme="light"] {
   --sidebar: #f3f3f6;
@@ -2517,7 +2569,8 @@ html, body {
   color: #151820;
 }
 
-#agy-workbench[data-resolved-theme="light"] .update-notes-box {
+#agy-workbench[data-resolved-theme="light"] .update-notes-box,
+#agy-workbench[data-resolved-theme="light"] .migration-task-item {
   background: #f4f5f9;
 }
 

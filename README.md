@@ -43,12 +43,22 @@
 
 ## Download and install
 
+### Linux (Recommended — user install, passwordless auto-updates)
+
+Install into `~/.local/opt/agy-toolkit` without root privileges:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Hiddenioum/agy-toolkit/main/install.sh | sh
+```
+
+### Direct packages
+
 Download the installer matching your operating system and processor architecture from **[GitHub Releases](https://github.com/Hiddenioum/agy-toolkit/releases/latest)**:
 
 | Platform | Architectures | Packages |
 | --- | --- | --- |
 | **Windows 10 / 11** | `x64`, `arm64` | `agy-toolkit-windows-<arch>-setup.exe` |
-| **Linux** | `x64`, `arm64` | `agy-toolkit-linux-<arch>.deb` (Debian / Ubuntu), `.rpm` (Fedora / RHEL / openSUSE), `.AppImage` |
+| **Linux** | `x64`, `arm64` | `agy-toolkit-linux-<arch>.tar.gz` (User Install), `.AppImage`, `.deb`, `.rpm` |
 
 > [!NOTE]
 > - **Architecture selection**: Pick `x64` for Intel and AMD processors, or `arm64` for ARM64 devices.
